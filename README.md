@@ -22,9 +22,12 @@ Model setup and provenance: `docs/ASR_MODEL.md`. Real-dataset evaluation: `tests
 - **Qdrant (`conversation_memories`):** 1024-dim `bge-m3:latest` dense vectors (`COSINE`), deterministic `uuid5` point IDs, payload indexes, outbox sync & retry.
 - **API Auth (`app/core/security.py`):** All `/api/v1/transcriptions`, `/api/v1/analysis`, and `/api/v1/memories/*` endpoints require `X-API-Key` (or Bearer token) + `X-Tenant-ID` + `X-User-ID` whenever `API_KEY` is configured (mandatory in `production`).
 
+## Phase 5 — RAG Engine & Chat API
+`POST /api/v1/chat` (authenticated, tenant-isolated) → `QueryUnderstandingService` (AZ/EN/RU/mixed + deterministic dates) → `HybridRetrievalService` (Qdrant BGE-M3 + PostgreSQL structured/lexical + auto outbox recovery) → `EvidenceAssembler` (dedup, temporal versions, conflict detection) → `RAGService` (`qwen3:14b`, default `think=True`, verified `C1..Cn` citations, abstention & prompt-injection guards).
+
 ## Status
-**Phase 1 — Foundation** (done) · **Phase 2 — Audio Processing** (done, quality metrics Not Evaluated) · **Phase 3 — AI Analysis** (done) · **Phase 4 — Memory & Embeddings** (done).
-Next (needs approval): 5 RAG · 6 WhatsApp · 7 Async · 8 Security.
+**Phase 1 — Foundation** (done) · **Phase 2 — Audio Processing** (done, quality metrics Not Evaluated) · **Phase 3 — AI Analysis** (done) · **Phase 4 — Memory & Embeddings** (done) · **Phase 5 — RAG Engine & Chat API** (done).
+Next (needs approval): 6 WhatsApp · 7 Async · 8 Security.
 
 ## Setup
 ```bash

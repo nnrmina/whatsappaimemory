@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     embedding_keep_alive: str = "5m"
     max_concurrent_ai_tasks: int = Field(1, ge=1, le=4)
 
+    # --- RAG / Chat (Phase 5) ---
+    rag_default_top_k: int = Field(8, ge=1, le=50)
+    rag_similarity_threshold: float = Field(0.25, ge=0.0, le=1.0)
+    rag_candidate_limit: int = Field(25, ge=1, le=100)
+    rag_max_evidence_items: int = Field(16, ge=1, le=50)
+    rag_auto_recover_outbox: bool = True
+
     api_key: str = ""
     secret_key: str = ""
 

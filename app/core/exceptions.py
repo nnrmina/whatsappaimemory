@@ -77,3 +77,7 @@ class VectorStoreError(AppError):
 
 class MemoryNotFoundError(AppError):
     code = "memory_not_found"
+
+
+class RAGError(AppError):
+    code = "rag_error"

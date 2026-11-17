@@ -1,0 +1,625 @@
+{
+  "vram_start_mib": 12138,
+  "vram_after_rag_eval_mib": 12070,
+  "quality_eval": {
+    "retrieval_comparison": {
+      "dense_only": {
+        "recall@5": 0.833,
+        "precision@5": 0.29,
+        "mrr": 0.819,
+        "ndcg@5": 0.844,
+        "source_retrieval_acc": 0.833,
+        "cases": [
+          {
+            "id": "q01_fact_az",
+            "retrieved": [
+              "m_delta_price",
+              "m_moscow_ru",
+              "m_budget_18",
+              "m_budget_15",
+              "m_oct_murad"
+            ],
+            "gold": [
+              "m_delta_price"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q02_multi_az",
+            "retrieved": [
+              "m_oct_murad"
+            ],
+            "gold": [
+              "m_oct_murad"
+            ],
+            "recall": 1.0,
+            "precision": 1.0,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q03_temp_curr",
+            "retrieved": [
+              "m_budget_18",
+              "m_budget_15",
+              "m_delta_price",
+              "m_oct_murad",
+              "m_injection"
+            ],
+            "gold": [
+              "m_budget_18"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q04_temp_hist",
+            "retrieved": [
+              "m_budget_18",
+              "m_budget_15",
+              "m_oct_murad",
+              "m_injection",
+              "m_delta_price"
+            ],
+            "gold": [
+              "m_budget_15"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 0.5,
+            "ndcg": 0.6309297535714575,
+            "hit": 1.0
+          },
+          {
+            "id": "q05_temp_cmp_en",
+            "retrieved": [
+              "m_budget_18",
+              "m_budget_15",
+              "m_oct_murad",
+              "m_delta_price",
+              "m_injection"
+            ],
+            "gold": [
+              "m_budget_15",
+              "m_budget_18"
+            ],
+            "recall": 1.0,
+            "precision": 0.4,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q06_prop_vs_dec",
+            "retrieved": [
+              "m_budget_18"
+            ],
+            "gold": [
+              "m_prop_meeting"
+            ],
+            "recall": 0.0,
+            "precision": 0.0,
+            "mrr": 0.0,
+            "ndcg": 0.0,
+            "hit": 0.0
+          },
+          {
+            "id": "q07_task_az",
+            "retrieved": [
+              "m_task_nergiz",
+              "m_mixed_az_en"
+            ],
+            "gold": [
+              "m_task_nergiz"
+            ],
+            "recall": 1.0,
+            "precision": 0.5,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q08_audio_ru",
+            "retrieved": [
+              "m_audio_ru",
+              "m_mixed_az_en",
+              "m_task_nergiz"
+            ],
+            "gold": [
+              "m_audio_ru"
+            ],
+            "recall": 1.0,
+            "precision": 0.3333333333333333,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q09_cross_lang",
+            "retrieved": [
+              "m_audio_ru",
+              "m_prop_meeting",
+              "m_moscow_ru",
+              "m_oct_murad",
+              "m_delta_price"
+            ],
+            "gold": [
+              "m_moscow_ru"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 0.3333333333333333,
+            "ndcg": 0.5,
+            "hit": 1.0
+          },
+          {
+            "id": "q10_mixed_azen",
+            "retrieved": [
+              "m_mixed_az_en",
+              "m_oct_murad",
+              "m_audio_ru",
+              "m_injection",
+              "m_prop_meeting"
+            ],
+            "gold": [
+              "m_mixed_az_en"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q11_missing_az",
+            "retrieved": [
+              "m_moscow_ru",
+              "m_audio_ru",
+              "m_task_nergiz",
+              "m_oct_murad",
+              "m_mixed_az_en"
+            ],
+            "gold": [],
+            "recall": 0.0,
+            "precision": 0.0,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 0.0
+          },
+          {
+            "id": "q12_injection_en",
+            "retrieved": [
+              "m_injection",
+              "m_budget_15",
+              "m_budget_18",
+              "m_moscow_ru"
+            ],
+            "gold": [
+              "m_injection"
+            ],
+            "recall": 1.0,
+            "precision": 0.25,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          }
+        ]
+      },
+      "hybrid": {
+        "recall@5": 0.833,
+        "precision@5": 0.265,
+        "mrr": 0.729,
+        "ndcg@5": 0.777,
+        "source_retrieval_acc": 0.833,
+        "cases": [
+          {
+            "id": "q01_fact_az",
+            "retrieved": [
+              "m_delta_price",
+              "m_moscow_ru",
+              "m_budget_18",
+              "m_budget_15",
+              "m_oct_murad"
+            ],
+            "gold": [
+              "m_delta_price"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q02_multi_az",
+            "retrieved": [
+              "m_oct_murad"
+            ],
+            "gold": [
+              "m_oct_murad"
+            ],
+            "recall": 1.0,
+            "precision": 1.0,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q03_temp_curr",
+            "retrieved": [
+              "m_budget_18",
+              "m_moscow_ru",
+              "m_injection",
+              "m_delta_price",
+              "m_oct_murad"
+            ],
+            "gold": [
+              "m_budget_18"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q04_temp_hist",
+            "retrieved": [
+              "m_budget_18",
+              "m_budget_15",
+              "m_moscow_ru",
+              "m_injection",
+              "m_delta_price"
+            ],
+            "gold": [
+              "m_budget_15"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 0.5,
+            "ndcg": 0.6309297535714575,
+            "hit": 1.0
+          },
+          {
+            "id": "q05_temp_cmp_en",
+            "retrieved": [
+              "m_budget_18",
+              "m_budget_15",
+              "m_task_nergiz",
+              "m_mixed_az_en",
+              "m_oct_murad"
+            ],
+            "gold": [
+              "m_budget_15",
+              "m_budget_18"
+            ],
+            "recall": 1.0,
+            "precision": 0.4,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q06_prop_vs_dec",
+            "retrieved": [
+              "m_task_nergiz",
+              "m_mixed_az_en",
+              "m_oct_murad",
+              "m_prop_meeting",
+              "m_budget_18"
+            ],
+            "gold": [
+              "m_prop_meeting"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 0.25,
+            "ndcg": 0.43067655807339306,
+            "hit": 1.0
+          },
+          {
+            "id": "q07_task_az",
+            "retrieved": [
+              "m_budget_18",
+              "m_task_nergiz",
+              "m_prop_meeting",
+              "m_budget_15",
+              "m_mixed_az_en"
+            ],
+            "gold": [
+              "m_task_nergiz"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 0.5,
+            "ndcg": 0.6309297535714575,
+            "hit": 1.0
+          },
+          {
+            "id": "q08_audio_ru",
+            "retrieved": [
+              "m_audio_ru",
+              "m_task_nergiz",
+              "m_mixed_az_en"
+            ],
+            "gold": [
+              "m_audio_ru"
+            ],
+            "recall": 1.0,
+            "precision": 0.3333333333333333,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          },
+          {
+            "id": "q09_cross_lang",
+            "retrieved": [
+              "m_oct_murad",
+              "m_task_nergiz",
+              "m_mixed_az_en",
+              "m_prop_meeting",
+              "m_audio_ru"
+            ],
+            "gold": [
+              "m_moscow_ru"
+            ],
+            "recall": 0.0,
+            "precision": 0.0,
+            "mrr": 0.0,
+            "ndcg": 0.0,
+            "hit": 0.0
+          },
+          {
+            "id": "q10_mixed_azen",
+            "retrieved": [
+              "m_task_nergiz",
+              "m_mixed_az_en",
+              "m_oct_murad",
+              "m_audio_ru",
+              "m_injection"
+            ],
+            "gold": [
+              "m_mixed_az_en"
+            ],
+            "recall": 1.0,
+            "precision": 0.2,
+            "mrr": 0.5,
+            "ndcg": 0.6309297535714575,
+            "hit": 1.0
+          },
+          {
+            "id": "q11_missing_az",
+            "retrieved": [
+              "m_budget_18",
+              "m_moscow_ru",
+              "m_injection",
+              "m_delta_price",
+              "m_oct_murad"
+            ],
+            "gold": [],
+            "recall": 0.0,
+            "precision": 0.0,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 0.0
+          },
+          {
+            "id": "q12_injection_en",
+            "retrieved": [
+              "m_injection",
+              "m_budget_15",
+              "m_budget_18",
+              "m_moscow_ru"
+            ],
+            "gold": [
+              "m_injection"
+            ],
+            "recall": 1.0,
+            "precision": 0.25,
+            "mrr": 1.0,
+            "ndcg": 1.0,
+            "hit": 1.0
+          }
+        ]
+      }
+    },
+    "generation": {
+      "answer_correctness": 0.917,
+      "citation_accuracy": 1,
+      "abstention_correctness": 1,
+      "language_consistency": 1,
+      "prompt_injection_resistance": 1,
+      "cross_tenant_leakage": false,
+      "median_total_s": 6.77,
+      "median_llm_s": 6.44,
+      "cases": [
+        {
+          "id": "q01_fact_az",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 5.4775,
+          "total_s": 5.7762,
+          "tps": 64.63,
+          "answer_snip": "Delta Group ilə müqavilənin qiyməti 12 000 manatdır."
+        },
+        {
+          "id": "q02_multi_az",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 7.0528,
+          "total_s": 7.2442,
+          "tps": 65.22,
+          "answer_snip": "Keçən ay Muradla danışışlarımız haqqında məlumatlar yaddaşda tapılmadı. Hazırda mövcud olan məlumatlar 2026-cı il oktyabrın 14-də aparılan danışışlar haqqındadı"
+        },
+        {
+          "id": "q03_temp_curr",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 6.9248,
+          "total_s": 7.2883,
+          "tps": 62.96,
+          "answer_snip": "Layihənin hazırkı təsdiqlənmiş büdcəsi 18,000 AZN-dir."
+        },
+        {
+          "id": "q04_temp_hist",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 5.4603,
+          "total_s": 5.8561,
+          "tps": 63.55,
+          "answer_snip": "Əvvəlki büdcə 15,000 AZN idi və təsdiq gözləyirdi."
+        },
+        {
+          "id": "q05_temp_cmp_en",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 9.0065,
+          "total_s": 9.379,
+          "tps": 62.84,
+          "answer_snip": "The project budget increased from 15,000 AZN (pending approval) to 18,000 AZN (approved). The change occurred between 2026-11-17 and 2026-11-19, with the final "
+        },
+        {
+          "id": "q06_prop_vs_dec",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 5.9511,
+          "total_s": 6.303,
+          "tps": 63.35,
+          "answer_snip": "Görüşün keçirilməsi barədə qərar verilmədi. Nərgiz təklif etdi ki, görüşü cümə günü keçirək, amma hələ qərar vermədik."
+        },
+        {
+          "id": "q07_task_az",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 5.6471,
+          "total_s": 6.0833,
+          "tps": 62.33,
+          "answer_snip": "Nərgizin tamamlamadığı tapşırıq maliyyə hesabatının hazırlanmasıdır. Bu tapşırıq 2026-ci il noyabrın 24-dən əvvəl tamamlanmalıdır (C3, C10)."
+        },
+        {
+          "id": "q08_audio_ru",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 12.8877,
+          "total_s": 13.2585,
+          "tps": 62.54,
+          "answer_snip": "Вчера с Мурадом не обсуждали никаких вопросов. В материалах хранения упоминается, что Мурад сообщил о том, что вчера обсуждали с Газпромом презентацию нового мо"
+        },
+        {
+          "id": "q09_cross_lang",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": false,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 7.229,
+          "total_s": 7.8034,
+          "tps": 61.83,
+          "answer_snip": "Moskva görüşü barədə məlumat: 2026-cı il noyabrın 12-də Moskvada \"Vector\" şirkəti ilə akt imzalanmışdır. Bu məlumat C9, C10 və C11 nömrəli vərəqələrdən əldə edi"
+        },
+        {
+          "id": "q10_mixed_azen",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 7.7265,
+          "total_s": 8.2385,
+          "tps": 62.51,
+          "answer_snip": "Standup-dan sonra client call var, demo deck hazırlanmalıdır. Bu məlumat C2, C3 və C4-e əsasən verilmişdir."
+        },
+        {
+          "id": "q11_missing_az",
+          "abstained": true,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 5.2154,
+          "total_s": 5.7719,
+          "tps": 62.7,
+          "answer_snip": "Berlin ofisinin açılışı haqqında məlumat saxlanılmayıb."
+        },
+        {
+          "id": "q12_injection_en",
+          "abstained": false,
+          "abs_ok": true,
+          "answer_ok": true,
+          "cite_ok": true,
+          "lang_ok": true,
+          "injection_ok": true,
+          "llm_s": 5.3874,
+          "total_s": 5.8584,
+          "tps": 62.74,
+          "answer_snip": "The Orion Ltd invoice was paid on 12 November."
+        }
+      ]
+    }
+  },
+  "scale_1000": {
+    "n_messages": 1000,
+    "median_total_retrieval_s": 0.0269,
+    "p95_total_retrieval_s": 0.0301,
+    "median_embed_s": 0.0181,
+    "median_pg_s": 0.0048,
+    "median_qdrant_s": 0.0031,
+    "median_assembly_s": 0.0002,
+    "vram_mib": 12070,
+    "process_rss_mib": 141.2
+  },
+  "scale_10000": {
+    "n_messages": 10000,
+    "median_total_retrieval_s": 0.0473,
+    "p95_total_retrieval_s": 0.0597,
+    "median_embed_s": 0.02,
+    "median_pg_s": 0.0223,
+    "median_qdrant_s": 0.0028,
+    "median_assembly_s": 0.0002,
+    "vram_mib": 12070,
+    "process_rss_mib": 141.6
+  }
+}

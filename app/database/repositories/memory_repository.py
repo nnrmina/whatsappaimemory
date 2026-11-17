@@ -740,3 +740,190 @@ class MemoryRepository:
         await self._s.delete(msg)
         await self._s.flush()
         return True, [str(pid) for pid in outbox_ids]
+
+    async def list_entity_names(self, tenant_id: str, user_id: str) -> list[str]:
+        stmt = select(Entity.canonical_name).where(
+            Entity.tenant_id == tenant_id,
+            Entity.user_id == user_id,
+        )
+        return list((await self._s.execute(stmt)).scalars().all())
+
+    async def fetch_messages_map(
+        self, tenant_id: str, user_id: str, message_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, SourceMessage]:
+        if not message_ids:
+            return {}
+        stmt = select(SourceMessage).where(
+            SourceMessage.tenant_id == tenant_id,
+            SourceMessage.user_id == user_id,
+            SourceMessage.id.in_(message_ids),
+        )
+        rows = (await self._s.execute(stmt)).scalars().all()
+        return {m.id: m for m in rows}
+
+    async def search_structured_candidates(
+        self,
+        tenant_id: str,
+        user_id: str,
+        *,
+        entity_names: list[str] | None = None,
+        keywords: list[str] | None = None,
+        conversation_id: str | None = None,
+        sender: str | None = None,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+        language: str | None = None,
+        action_status: str | None = None,
+        limit: int = 25,
+    ) -> dict:
+        """Tenant-scoped structured & lexical retrieval across PostgreSQL memory tables."""
+        msg_filters = [
+            SourceMessage.tenant_id == tenant_id,
+            SourceMessage.user_id == user_id,
+        ]
+        if conversation_id:
+            msg_filters.append(SourceMessage.conversation_id == conversation_id)
+        if sender:
+            msg_filters.append(SourceMessage.sender.ilike(f"%{sender}%"))
+        if date_from is not None:
+            msg_filters.append(SourceMessage.message_timestamp >= date_from)
+        if date_to is not None:
+            msg_filters.append(SourceMessage.message_timestamp <= date_to)
+        if language:
+            msg_filters.append(SourceMessage.original_language == language)
+
+        # 1. Messages matched via Entity relationships
+        entity_msg_ids: set[uuid.UUID] = set()
+        if entity_names:
+            norms = [normalize_name(e) for e in entity_names if e.strip()]
+            ent_rows = (
+                await self._s.execute(
+                    select(Entity.id).where(
+                        Entity.tenant_id == tenant_id,
+                        Entity.user_id == user_id,
+                        Entity.normalized_name.in_(norms),
+                    )
+                )
+            ).scalars().all()
+            if ent_rows:
+                rel_rows = (
+                    await self._s.execute(
+                        select(MemoryRelationship.source_message_id).where(
+                            MemoryRelationship.tenant_id == tenant_id,
+                            MemoryRelationship.user_id == user_id,
+                            MemoryRelationship.to_id.in_(ent_rows),
+                        )
+                    )
+                ).scalars().all()
+                entity_msg_ids.update(rel_rows)
+
+        # 2. Lexical / keyword match on SourceMessage (preserving strict filters)
+        lexical_msgs: list[SourceMessage] = []
+        if keywords:
+            from sqlalchemy import or_
+
+            kw_conds = []
+            for kw in keywords[:5]:
+                pat = f"%{kw}%"
+                kw_conds.append(SourceMessage.original_text.ilike(pat))
+                kw_conds.append(SourceMessage.transcription_text.ilike(pat))
+            stmt = (
+                select(SourceMessage)
+                .where(*msg_filters, or_(*kw_conds))
+                .order_by(SourceMessage.message_timestamp.desc())
+                .limit(limit)
+            )
+            lexical_msgs = list((await self._s.execute(stmt)).scalars().all())
+
+        # 3. Filtered base messages (for entity hits or pure metadata filter queries)
+        base_stmt = select(SourceMessage).where(*msg_filters)
+        if entity_msg_ids:
+            base_stmt = base_stmt.where(SourceMessage.id.in_(entity_msg_ids))
+        base_stmt = base_stmt.order_by(SourceMessage.message_timestamp.desc()).limit(limit)
+        matched_msgs = list((await self._s.execute(base_stmt)).scalars().all()) if (
+            entity_msg_ids or conversation_id or sender or date_from or date_to
+        ) else []
+
+        msg_by_id: dict[uuid.UUID, SourceMessage] = {m.id: m for m in matched_msgs}
+        for m in lexical_msgs:
+            msg_by_id.setdefault(m.id, m)
+        target_ids = list(msg_by_id.keys())
+
+        # 4. Facts (include BOTH current and historical/superseded within strict filters)
+        fact_stmt = (
+            select(FactRecord, SourceMessage)
+            .join(SourceMessage, FactRecord.source_message_id == SourceMessage.id)
+            .where(*msg_filters)
+        )
+        if target_ids and not (not entity_names and not keywords):
+            # If entities/keywords specified, prefer matching messages or subject/value
+            from sqlalchemy import or_
+
+            extra = [FactRecord.source_message_id.in_(target_ids)]
+            for kw in (keywords or [])[:4]:
+                extra.append(FactRecord.value.ilike(f"%{kw}%"))
+                extra.append(FactRecord.subject.ilike(f"%{kw}%"))
+            fact_stmt = fact_stmt.where(or_(*extra))
+        fact_rows = (
+            await self._s.execute(
+                fact_stmt.order_by(FactRecord.observation_timestamp.desc()).limit(limit)
+            )
+        ).all()
+
+        # 5. Action items
+        act_stmt = (
+            select(ActionItemRecord, SourceMessage)
+            .join(SourceMessage, ActionItemRecord.source_message_id == SourceMessage.id)
+            .where(*msg_filters)
+        )
+        if action_status:
+            act_stmt = act_stmt.where(ActionItemRecord.status == action_status)
+        if entity_names:
+            from sqlalchemy import or_
+
+            conds = [ActionItemRecord.responsible_person.ilike(f"%{e}%") for e in entity_names]
+            if target_ids:
+                conds.append(ActionItemRecord.source_message_id.in_(target_ids))
+            act_stmt = act_stmt.where(or_(*conds))
+        action_rows = (
+            await self._s.execute(
+                act_stmt.order_by(SourceMessage.message_timestamp.desc()).limit(limit)
+            )
+        ).all()
+
+        # 6. Decisions
+        dec_stmt = (
+            select(DecisionRecord, SourceMessage)
+            .join(SourceMessage, DecisionRecord.source_message_id == SourceMessage.id)
+            .where(*msg_filters)
+        )
+        if target_ids:
+            dec_stmt = dec_stmt.where(DecisionRecord.source_message_id.in_(target_ids))
+        decision_rows = (
+            await self._s.execute(
+                dec_stmt.order_by(SourceMessage.message_timestamp.desc()).limit(limit)
+            )
+        ).all()
+
+        # 7. Proposals, commitments & uncertain
+        prop_stmt = (
+            select(ProposalCommitmentRecord, SourceMessage)
+            .join(SourceMessage, ProposalCommitmentRecord.source_message_id == SourceMessage.id)
+            .where(*msg_filters)
+        )
+        if target_ids:
+            prop_stmt = prop_stmt.where(ProposalCommitmentRecord.source_message_id.in_(target_ids))
+        proposal_rows = (
+            await self._s.execute(
+                prop_stmt.order_by(SourceMessage.message_timestamp.desc()).limit(limit)
+            )
+        ).all()
+
+        return {
+            "entity_msgs": matched_msgs,
+            "lexical_msgs": lexical_msgs,
+            "fact_rows": fact_rows,
+            "action_rows": action_rows,
+            "decision_rows": decision_rows,
+            "proposal_rows": proposal_rows,
+        }
