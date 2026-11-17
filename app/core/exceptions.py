@@ -1,0 +1,47 @@
+"""Domain exceptions. Messages must never contain transcript text or PII."""
+
+
+class AppError(Exception):
+    """Base class; `code` is a stable machine-readable identifier."""
+
+    code = "app_error"
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message or self.code)
+        self.message = message or self.code
+
+
+class AudioError(AppError):
+    code = "audio_error"
+
+
+class AudioTooLargeError(AudioError):
+    code = "audio_too_large"
+
+
+class AudioTooLongError(AudioError):
+    code = "audio_too_long"
+
+
+class AudioTooShortError(AudioError):
+    code = "audio_too_short"
+
+
+class AudioCorruptedError(AudioError):
+    code = "audio_corrupted"
+
+
+class UnsupportedAudioFormatError(AudioError):
+    code = "unsupported_audio_format"
+
+
+class SilentAudioError(AudioError):
+    code = "audio_silent"
+
+
+class TranscriptionError(AppError):
+    code = "transcription_error"
+
+
+class ModelUnavailableError(TranscriptionError):
+    code = "asr_model_unavailable"

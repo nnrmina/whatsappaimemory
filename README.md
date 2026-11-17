@@ -10,8 +10,12 @@ app/api (HTTP) → app/services (logic) → app/database (postgres, qdrant, redi
 app/workers (Celery)   app/prompts   app/schemas   app/core (config, logging, security)
 ```
 
+## Phase 2 — Audio processing
+`POST /api/v1/transcriptions` (multipart `file`) → FFmpeg (16 kHz mono) → faster-whisper large-v3-turbo FP16 (local GPU) → structured `TranscriptionResult` (language az/en/ru, probabilities, verbatim segments, low_confidence, RTF).
+Model setup and provenance: `docs/ASR_MODEL.md`. Real-dataset evaluation: `tests/data/README.md`, `python -m scripts.benchmark_asr`.
+
 ## Status
-**Phase 1 — Foundation** (this): structure, config validation, DB connection config, `/health`, tests, compose for PostgreSQL/Qdrant/Redis.
+**Phase 1 — Foundation** (done); **Phase 2 — Audio Processing** (implemented, quality metrics Not Evaluated — no real dataset): structure, config validation, DB connection config, `/health`, tests, compose for PostgreSQL/Qdrant/Redis.
 Next (needs approval): 2 Audio · 3 Analysis · 4 Memory · 5 RAG · 6 WhatsApp · 7 Async · 8 Security.
 
 ## Setup

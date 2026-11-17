@@ -29,6 +29,23 @@ class Settings(BaseSettings):
 
     secret_key: str = ""
 
+    # --- Audio / ASR (Phase 2) ---
+    storage_temp_dir: str = "storage/temp"
+    whisper_model_path: str = "models/ct2/whisper-large-v3-turbo-fp16"
+    whisper_model_name: str = "whisper-large-v3-turbo"
+    whisper_device: Literal["cuda", "cpu", "auto"] = "cuda"
+    whisper_compute_type: str = "float16"
+    whisper_beam_size: int = Field(5, ge=1, le=10)
+    whisper_vad_filter: bool = True
+    whisper_idle_unload_seconds: int = Field(300, ge=0)  # 0 = never auto-unload
+    supported_languages: str = "az,en,ru"
+    language_min_probability: float = Field(0.5, ge=0, le=1)
+    low_confidence_avg_logprob: float = -1.0
+    max_audio_bytes: int = Field(50 * 1024 * 1024, gt=0)
+    max_audio_seconds: float = Field(1800.0, gt=0)
+    min_audio_seconds: float = Field(0.3, gt=0)
+    silence_rms_dbfs: float = -55.0
+
     @field_validator("log_level")
     @classmethod
     def _valid_level(cls, v: str) -> str:
@@ -43,6 +60,10 @@ class Settings(BaseSettings):
         if info.data.get("app_env") == "production" and v == "CHANGE_ME":
             raise ValueError("POSTGRES_PASSWORD placeholder not allowed in production")
         return v
+
+    @property
+    def supported_language_list(self) -> list[str]:
+        return [c.strip() for c in self.supported_languages.split(",") if c.strip()]
 
     @property
     def database_url(self) -> str:

@@ -10,3 +10,5 @@ storage/temp/*
 *.ogg
 *.wav
 *.mp3
+models/
+tests/data/audio/*
