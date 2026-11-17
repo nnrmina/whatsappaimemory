@@ -45,3 +45,19 @@ class TranscriptionError(AppError):
 
 class ModelUnavailableError(TranscriptionError):
     code = "asr_model_unavailable"
+
+
+class AnalysisError(AppError):
+    code = "analysis_error"
+
+
+class LLMUnavailableError(AnalysisError):
+    code = "llm_unavailable"
+
+
+class LLMTimeoutError(AnalysisError):
+    code = "llm_timeout"
+
+
+class LLMOutputValidationError(AnalysisError):
+    code = "llm_output_invalid"

@@ -25,7 +25,16 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "qwen3:8b"
+    ollama_model: str = "qwen3:14b"
+    ollama_think: bool = True
+    ollama_temperature: float = Field(0.2, ge=0.0, le=2.0)
+    ollama_top_p: float = Field(0.9, gt=0.0, le=1.0)
+    ollama_top_k: int = Field(20, ge=1)
+    ollama_num_ctx: int = Field(8192, ge=512)
+    ollama_num_predict: int = Field(6144, ge=128)
+    ollama_timeout_seconds: float = Field(180.0, gt=0)
+    ollama_max_retries: int = Field(2, ge=0, le=5)
+    ollama_keep_alive: str = "5m"
 
     secret_key: str = ""
 
