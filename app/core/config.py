@@ -51,6 +51,18 @@ class Settings(BaseSettings):
     rag_max_evidence_items: int = Field(16, ge=1, le=50)
     rag_auto_recover_outbox: bool = True
 
+    # --- WhatsApp Cloud API (Phase 6) ---
+    whatsapp_api_version: str = "v21.0"
+    whatsapp_phone_number_id: str = ""
+    whatsapp_access_token: str = ""
+    whatsapp_verify_token: str = ""
+    whatsapp_app_secret: str = ""
+    whatsapp_tenant_id: str = "whatsapp"
+    whatsapp_reply_on_ingest: bool = True
+    whatsapp_max_reply_chars: int = Field(3800, ge=200, le=4096)
+    whatsapp_timeout_seconds: float = Field(30.0, gt=0)
+    whatsapp_max_retries: int = Field(2, ge=0, le=5)
+
     api_key: str = ""
     secret_key: str = ""
 

@@ -81,3 +81,19 @@ class MemoryNotFoundError(AppError):
 
 class RAGError(AppError):
     code = "rag_error"
+
+
+class WhatsAppError(AppError):
+    code = "whatsapp_error"
+
+
+class WhatsAppSignatureError(WhatsAppError):
+    code = "whatsapp_invalid_signature"
+
+
+class WhatsAppMediaError(WhatsAppError):
+    code = "whatsapp_media_download_failed"
+
+
+class WhatsAppSendError(WhatsAppError):
+    code = "whatsapp_send_failed"

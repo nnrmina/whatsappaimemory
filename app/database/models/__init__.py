@@ -10,6 +10,8 @@ from app.database.models.memory import (
     VectorOutbox,
 )
 
+from app.database.models.whatsapp import WebhookEvent, WhatsAppContact
+
 __all__ = [
     "ActionItemRecord",
     "DecisionRecord",
@@ -20,4 +22,6 @@ __all__ = [
     "ProposalCommitmentRecord",
     "SourceMessage",
     "VectorOutbox",
+    "WebhookEvent",
+    "WhatsAppContact",
 ]

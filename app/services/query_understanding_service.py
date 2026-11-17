@@ -111,7 +111,19 @@ class QueryUnderstandingService:
             return "new_information"
         if any(k in normed for k in ("düzəliş et", "səhvdir, düzəlt", "correct this:", "исправь")):
             return "correction"
-        if any(k in normed for k in ("mesajı sil", "yaddaşı sil", "delete message", "forget this", "удали сообщение")):
+        if any(
+            k in normed
+            for k in (
+                "mesajı sil",
+                "mesajımı sil",
+                "son mesajı sil",
+                "yaddaşı sil",
+                "delete message",
+                "delete my last message",
+                "forget this",
+                "удали сообщение",
+            )
+        ):
             return "deletion_request"
         return "memory_query"
 
