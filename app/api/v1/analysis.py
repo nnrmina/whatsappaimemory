@@ -9,6 +9,7 @@ from app.core.exceptions import (
     LLMTimeoutError,
     LLMUnavailableError,
 )
+from app.core.security import AuthContext, get_auth_context
 from app.schemas.analysis import AnalysisInput, AnalysisResult
 from app.services.analysis_service import AnalysisService
 
@@ -30,6 +31,7 @@ def get_analysis_service() -> AnalysisService:
 @router.post("", response_model=AnalysisResult)
 async def analyze_message(
     payload: AnalysisInput,
+    _auth: AuthContext = Depends(get_auth_context),
     service: AnalysisService = Depends(get_analysis_service),
 ) -> AnalysisResult:
     """Analyze a text or transcribed WhatsApp message using local Qwen3 14B."""

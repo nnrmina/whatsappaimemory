@@ -36,6 +36,15 @@ class Settings(BaseSettings):
     ollama_max_retries: int = Field(2, ge=0, le=5)
     ollama_keep_alive: str = "5m"
 
+    # --- Embedding / Memory (Phase 4) ---
+    embedding_model: str = "bge-m3:latest"
+    embedding_batch_size: int = Field(16, ge=1, le=128)
+    embedding_timeout_seconds: float = Field(60.0, gt=0)
+    embedding_max_retries: int = Field(2, ge=0, le=5)
+    embedding_keep_alive: str = "5m"
+    max_concurrent_ai_tasks: int = Field(1, ge=1, le=4)
+
+    api_key: str = ""
     secret_key: str = ""
 
     # --- Audio / ASR (Phase 2) ---
@@ -68,6 +77,13 @@ class Settings(BaseSettings):
     def _no_placeholder_in_prod(cls, v: str, info):
         if info.data.get("app_env") == "production" and v == "CHANGE_ME":
             raise ValueError("POSTGRES_PASSWORD placeholder not allowed in production")
+        return v
+
+    @field_validator("api_key")
+    @classmethod
+    def _require_api_key_in_prod(cls, v: str, info):
+        if info.data.get("app_env") == "production" and not v.strip():
+            raise ValueError("API_KEY must be set in production")
         return v
 
     @property

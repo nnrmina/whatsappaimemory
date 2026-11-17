@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from app.api.v1 import analysis, health, transcriptions
+from app.api.v1 import analysis, health, memories, transcriptions
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 
@@ -11,6 +11,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)  # /health (unversioned, for probes)
     app.include_router(transcriptions.router)
     app.include_router(analysis.router)
+    app.include_router(memories.router)
     # Versioned API routers are mounted under /api/v1 in later phases.
     return app
 

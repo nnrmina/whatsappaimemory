@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 
 from app.core.config import Settings, get_settings
+from app.core.security import AuthContext, get_auth_context
 from app.core.exceptions import (
     AudioCorruptedError,
     AudioError,
@@ -51,6 +52,7 @@ def _http_status(exc: Exception) -> int:
 @router.post("", response_model=TranscriptionResult)
 async def transcribe(
     file: UploadFile,
+    _auth: AuthContext = Depends(get_auth_context),
     service: TranscriptionService = Depends(get_service),
     settings: Settings = Depends(get_settings),
 ) -> TranscriptionResult:

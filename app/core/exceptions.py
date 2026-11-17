@@ -61,3 +61,19 @@ class LLMTimeoutError(AnalysisError):
 
 class LLMOutputValidationError(AnalysisError):
     code = "llm_output_invalid"
+
+
+class EmbeddingError(AppError):
+    code = "embedding_error"
+
+
+class EmbeddingUnavailableError(EmbeddingError):
+    code = "embedding_unavailable"
+
+
+class VectorStoreError(AppError):
+    code = "vector_store_error"
+
+
+class MemoryNotFoundError(AppError):
+    code = "memory_not_found"

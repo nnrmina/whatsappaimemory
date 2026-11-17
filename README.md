@@ -14,9 +14,17 @@ app/workers (Celery)   app/prompts   app/schemas   app/core (config, logging, se
 `POST /api/v1/transcriptions` (multipart `file`) → FFmpeg (16 kHz mono) → faster-whisper large-v3-turbo FP16 (local GPU) → structured `TranscriptionResult` (language az/en/ru, probabilities, verbatim segments, low_confidence, RTF).
 Model setup and provenance: `docs/ASR_MODEL.md`. Real-dataset evaluation: `tests/data/README.md`, `python -m scripts.benchmark_asr`.
 
+## Phase 3 — AI Analysis
+`POST /api/v1/analysis` → Ollama `qwen3:14b` (default `think=True`, optional `think=False`) → Pydantic validation + bounded retry → source-grounding & ambiguous-date guard → `AnalysisResult`.
+
+## Phase 4 — Embedding & Long-Term Memory
+- **PostgreSQL + Alembic (`migrations/versions/f1405fee8bc7_phase4_memory_schema.py`):** 9 normalized tables (`source_messages`, `entities`, `action_items`, `decisions`, `facts`, `proposals_commitments`, `memory_relationships`, `vector_outbox`, `memory_audit_logs`) with strict `(tenant_id, user_id)` isolation and temporal fact history.
+- **Qdrant (`conversation_memories`):** 1024-dim `bge-m3:latest` dense vectors (`COSINE`), deterministic `uuid5` point IDs, payload indexes, outbox sync & retry.
+- **API Auth (`app/core/security.py`):** All `/api/v1/transcriptions`, `/api/v1/analysis`, and `/api/v1/memories/*` endpoints require `X-API-Key` (or Bearer token) + `X-Tenant-ID` + `X-User-ID` whenever `API_KEY` is configured (mandatory in `production`).
+
 ## Status
-**Phase 1 — Foundation** (done); **Phase 2 — Audio Processing** (implemented, quality metrics Not Evaluated — no real dataset): structure, config validation, DB connection config, `/health`, tests, compose for PostgreSQL/Qdrant/Redis.
-Next (needs approval): 2 Audio · 3 Analysis · 4 Memory · 5 RAG · 6 WhatsApp · 7 Async · 8 Security.
+**Phase 1 — Foundation** (done) · **Phase 2 — Audio Processing** (done, quality metrics Not Evaluated) · **Phase 3 — AI Analysis** (done) · **Phase 4 — Memory & Embeddings** (done).
+Next (needs approval): 5 RAG · 6 WhatsApp · 7 Async · 8 Security.
 
 ## Setup
 ```bash
