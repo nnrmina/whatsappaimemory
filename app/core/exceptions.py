@@ -97,3 +97,7 @@ class WhatsAppMediaError(WhatsAppError):
 
 class WhatsAppSendError(WhatsAppError):
     code = "whatsapp_send_failed"
+
+
+class EvolutionMediaError(WhatsAppError):
+    code = "evolution_media_download_failed"

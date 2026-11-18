@@ -29,6 +29,7 @@ Model setup and provenance: `docs/ASR_MODEL.md`. Real-dataset evaluation: `tests
 - **Webhooks:** `GET /api/v1/webhooks/whatsapp` (Meta verification) & `POST /api/v1/webhooks/whatsapp` (HMAC `X-Hub-Signature-256` verification, immediate enqueue to Celery/Redis with `worker_concurrency=1`).
 - **Pipelines:** Text & Voice (`WhatsAppCloudClient` Media API → Whisper Large-v3-Turbo → Qwen3 14B → PostgreSQL + BGE-M3 + Qdrant) and RAG Q&A (`RAGService` → readable `📚 Mənbələr:` WhatsApp replies).
 - **Identity & Idempotency:** `whatsapp_contacts` (`(phone_number_id, wa_id) -> (tenant_id, user_id)`) & `webhook_events` (`wamid` deduplication), migration `38652143029b`.
+- **Evolution API v2.3.7 (Passive Memory):** `POST /api/v1/webhooks/evolution` (`X-Evolution-Secret` auth, `EVOLUTION_ALLOWED_CHATS` allowlist, `MESSAGES_UPSERT` inbound/outbound text & voice -> Celery -> Whisper -> Qwen3 -> PG/Qdrant; strictly read-only/passive — never replies or marks as read). Configure via `python -m scripts.configure_evolution_webhook`.
 
 ## Status
 **Phase 1 — Foundation** (done) · **Phase 2 — Audio Processing** (done, quality metrics Not Evaluated) · **Phase 3 — AI Analysis** (done) · **Phase 4 — Memory & Embeddings** (done) · **Phase 5 — RAG Engine & Chat API** (done) · **Phase 6 — WhatsApp Cloud API** (done, Meta Graph API mocked locally — live credentials not configured).

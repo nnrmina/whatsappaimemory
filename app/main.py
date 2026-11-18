@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from app.api.v1 import analysis, chat, health, memories, transcriptions, whatsapp
+from app.api.v1 import analysis, chat, evolution, health, memories, transcriptions, whatsapp
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 
@@ -14,6 +14,7 @@ def create_app() -> FastAPI:
     app.include_router(memories.router)
     app.include_router(chat.router)
     app.include_router(whatsapp.router)
+    app.include_router(evolution.router)
     # Versioned API routers are mounted under /api/v1 in later phases.
     return app
 

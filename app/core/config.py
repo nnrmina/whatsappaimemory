@@ -63,6 +63,17 @@ class Settings(BaseSettings):
     whatsapp_timeout_seconds: float = Field(30.0, gt=0)
     whatsapp_max_retries: int = Field(2, ge=0, le=5)
 
+    # --- Evolution API v2 (Passive Memory, Phase 6b) ---
+    evolution_api_url: str = "http://127.0.0.1:8085"
+    evolution_api_key: str = ""
+    evolution_webhook_secret: str = ""
+    evolution_instance_name: str = "memory-test"
+    evolution_tenant_id: str = "evolution"
+    evolution_allowed_chats: str = ""
+    evolution_require_allowed_chats: bool = True
+    evolution_timeout_seconds: float = Field(30.0, gt=0)
+    evolution_max_retries: int = Field(2, ge=0, le=5)
+
     api_key: str = ""
     secret_key: str = ""
 
@@ -108,6 +119,10 @@ class Settings(BaseSettings):
     @property
     def supported_language_list(self) -> list[str]:
         return [c.strip() for c in self.supported_languages.split(",") if c.strip()]
+
+    @property
+    def evolution_allowed_chat_list(self) -> list[str]:
+        return [c.strip() for c in self.evolution_allowed_chats.split(",") if c.strip()]
 
     @property
     def database_url(self) -> str:
