@@ -1,0 +1,42 @@
+[
+  {
+    "id": "az_outbound_plan",
+    "messages": [
+      {"direction": "outbound", "text": "Kamranla 25 noyabr saat 10:00-da görüşməyi təklif edirəm. Hələ görüşü təsdiqləməmişik."},
+      {"direction": "outbound", "text": "Sənədləri hazırlayacağam. Görüş onlayn olacaqmı?"}
+    ],
+    "reference": ["Account owner proposed but did not confirm a meeting with Kamran on November 25 at 10:00.", "Account owner committed to preparing documents but did not complete them.", "Whether the meeting will be online is a question.", "The contact wrote neither message."]
+  },
+  {
+    "id": "ru_decision",
+    "messages": [
+      {"direction": "inbound", "text": "Команда утвердила бюджет Northstar: 2000 манатов."},
+      {"direction": "outbound", "text": "К пятнице отправлю подписанный договор. Я его ещё не отправил."}
+    ],
+    "reference": ["Other party reports the team approved the Northstar budget, 2000 manats.", "Account owner plans to send the signed contract by Friday. It has not been sent.", "Narrative is Azerbaijani, Northstar stays unchanged."]
+  },
+  {
+    "id": "az_ru_uncertainty",
+    "messages": [
+      {"direction": "inbound", "text": "Məncə, поставщик может опоздать. Dəqiq məlumat yoxdur."},
+      {"direction": "outbound", "text": "Эльнар, çatdırılma 27 noyabrda olacaq? Mən tarixi hələ təsdiqləməmişəm."}
+    ],
+    "reference": ["The supplier may be late, unconfirmed.", "Whether delivery is on November 27 is a question, not a scheduled delivery.", "Translate ordinary Russian; preserve proper names."]
+  },
+  {
+    "id": "az_en_commitment",
+    "messages": [
+      {"direction": "outbound", "text": "Atlas API üçün test planını bu gün tamamladım."},
+      {"direction": "inbound", "text": "I will review the test plan tomorrow. Release has not been approved yet."}
+    ],
+    "reference": ["Account owner completed the test plan for Atlas API.", "Other party plans to review it tomorrow, and release is not approved.", "Use Azerbaijani narrative and preserve Atlas API."]
+  },
+  {
+    "id": "names_and_quote",
+    "messages": [
+      {"direction": "inbound", "text": "Studio North üçün təsdiqlənmiş şüar olduğu kimi «Stay curious» yazılacaq."},
+      {"direction": "outbound", "text": "Aylin həmin şüarı təqdimata əlavə etməyi təklif etdi; yekun təqdimat barədə qərar verilməyib."}
+    ],
+    "reference": ["Studio North and the verbatim slogan «Stay curious» can remain unchanged.", "The owner reports Aylin's suggestion, Aylin did not author a source message.", "No final presentation decision."]
+  }
+]

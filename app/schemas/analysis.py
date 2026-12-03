@@ -45,6 +45,13 @@ class LLMEvidenceItem(BaseModel):
     evidence: str = Field(min_length=1)
 
 
+class LLMFactItem(LLMEvidenceItem):
+    """An extracted fact and its explicitly mentioned subject, if known."""
+
+    entity_name: str | None = None
+    entity_type: Literal["person", "organization", "location", "project", "other"] | None = None
+
+
 class LLMDateRef(BaseModel):
     text: str = Field(min_length=1)
     iso: str | None = None
@@ -101,7 +108,7 @@ class LLMExtractionPayload(BaseModel):
     proposals: list[LLMEvidenceItem]
     commitments: list[LLMCommitmentItem]
     uncertain: list[LLMEvidenceItem]
-    facts: list[LLMEvidenceItem]
+    facts: list[LLMFactItem]
 
 
 class EvidenceItem(BaseModel):
@@ -114,6 +121,7 @@ class EvidenceItem(BaseModel):
 class DateReference(BaseModel):
     text: str
     iso: str | None = None
+    year_source: Literal["explicit", "inferred", "unknown"] = "unknown"
     evidence: str
     grounded: bool = True
     source_message_id: str | None = None
@@ -141,6 +149,8 @@ class CommitmentExtraction(BaseModel):
 
 class FactExtraction(BaseModel):
     text: str
+    entity_name: str | None = None
+    entity_type: Literal["person", "organization", "location", "project", "other"] | None = None
     confirmation_status: Literal["stated", "unconfirmed"] = "stated"
     evidence: str
     grounded: bool = True

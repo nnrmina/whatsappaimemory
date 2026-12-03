@@ -5,7 +5,6 @@ import tempfile
 from pathlib import Path
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -17,7 +16,12 @@ from app.core.exceptions import (
     WhatsAppSendError,
 )
 from app.database.models.memory import SourceMessage
-from app.database.models.whatsapp import WebhookEvent, WhatsAppContact
+from app.database.models.whatsapp import WhatsAppContact
+from app.database.repositories.memory_repository import MemoryRepository
+from app.database.repositories.webhook_repository import (
+    LeaseLost, WebhookClaim, claim_webhook, finish_webhook, reject_busy_event,
+    reserve_memory_delete, reserve_reply,
+)
 from app.schemas.memory import MemoryIngestionRequest
 from app.schemas.rag import ChatRequest
 from app.schemas.transcription import TranscriptionStatus
@@ -29,6 +33,7 @@ from app.services.query_understanding_service import QueryUnderstandingService
 from app.services.rag_service import RAGService
 from app.services.transcription_service import TranscriptionService
 from app.services.whatsapp_service import WhatsAppCloudClient, format_rag_reply
+from app.services.webhook_lease import WebhookLease
 
 logger = logging.getLogger(__name__)
 
@@ -95,63 +100,54 @@ class WhatsAppMessageService:
         await self._session.flush()
         return contact.tenant_id, contact.user_id
 
-    async def process_event(self, event: InboundWhatsAppEvent) -> dict:
+    async def process_event(self, event: InboundWhatsAppEvent, *, claim: WebhookClaim | None = None) -> dict:
         """Process one inbound WhatsApp message idempotently and send an appropriate reply."""
-        # 1. Idempotency check by external WhatsApp message ID
-        existing_evt = (
-            await self._session.execute(
-                select(WebhookEvent).where(
-                    WebhookEvent.external_message_id == event.external_message_id
-                )
-            )
-        ).scalar_one_or_none()
-        if existing_evt is not None and existing_evt.status in ("completed", "processing"):
-            return {"status": "duplicate", "external_message_id": event.external_message_id}
-
-        if existing_evt is None:
-            evt_row = WebhookEvent(
-                external_message_id=event.external_message_id,
-                phone_number_id=event.phone_number_id,
-                wa_id=event.wa_id,
-                message_type=event.message_type,
-                status="processing",
-            )
-            self._session.add(evt_row)
-            try:
-                await self._session.commit()
-            except IntegrityError:
-                await self._session.rollback()
-                return {"status": "duplicate", "external_message_id": event.external_message_id}
-        else:
-            evt_row = existing_evt
-            evt_row.status = "processing"
+        owns_claim = claim is None
+        if owns_claim:
+            claim = await claim_webhook(self._session, external_message_id=event.external_message_id,
+                                        phone_number_id=event.phone_number_id, wa_id=event.wa_id,
+                                        message_type=event.message_type)
             await self._session.commit()
-
-        tenant_id, user_id = await self.resolve_identity(event)
-        await self._session.commit()
+            if claim is None:
+                await reject_busy_event(self._session, event.external_message_id)
+                return {"status": "duplicate", "external_message_id": event.external_message_id}
 
         try:
-            if event.message_type in ("audio", "voice"):
-                reply_text, outcome = await self._handle_audio(tenant_id, user_id, event)
-            else:
-                reply_text, outcome = await self._handle_text(tenant_id, user_id, event)
-
-            if reply_text:
-                await self._safe_send(event.wa_id, reply_text, event.external_message_id)
-
-            evt_row.status = "completed"
-            evt_row.error_code = None
-            await self._session.commit()
+            async with WebhookLease(self._session.bind, claim) as lease:
+                tenant_id, user_id = await self.resolve_identity(event)
+                await self._session.commit()
+                if event.message_type in ("audio", "voice"):
+                    reply_text, outcome = await self._handle_audio(tenant_id, user_id, event, claim)
+                else:
+                    reply_text, outcome = await self._handle_text(tenant_id, user_id, event, claim)
+                lease.ensure_active()
+                if reply_text and self._s.whatsapp_outbound_enabled:
+                    reserved = await reserve_reply(self._session, claim)
+                    await self._session.commit()
+                    if reserved:
+                        await self._safe_send(event.wa_id, reply_text, event.external_message_id)
+                lease.ensure_active()
+            if owns_claim:
+                if not await finish_webhook(self._session, claim, "completed"):
+                    raise LeaseLost("webhook finalization rejected")
+                await self._session.commit()
             return {"status": outcome, "external_message_id": event.external_message_id}
         except Exception as exc:
-            evt_row.status = "failed"
-            evt_row.error_code = getattr(exc, "code", type(exc).__name__)[:120]
-            await self._session.commit()
-            logger.warning("WhatsApp event failed (code=%s)", evt_row.error_code)
+            if not owns_claim:
+                raise
+            error_code = str(getattr(exc, "code", type(exc).__name__))[:120]
+            try:
+                await self._session.rollback()
+                await finish_webhook(self._session, claim, "failed", error_code)
+                await self._session.commit()
+            except Exception:
+                logger.warning("Webhook failure-state recovery failed")
+                await self._session.rollback()
+            logger.warning("WhatsApp event failed (code=%s)", error_code)
             raise
 
     async def _handle_audio(
-        self, tenant_id: str, user_id: str, event: InboundWhatsAppEvent
+        self, tenant_id: str, user_id: str, event: InboundWhatsAppEvent, claim: WebhookClaim
     ) -> tuple[str | None, str]:
         if not event.media_id:
             return "⚠️ Səsli mesajın media identifikatoru tapılmadı.", "invalid_media"
@@ -164,7 +160,9 @@ class WhatsAppMessageService:
         try:
             await self._wa.download_media(event.media_id, tmp_path)
             tr = await self._transcribe.transcribe_file(tmp_path)
-        except (WhatsAppMediaError, AudioError, TranscriptionError) as exc:
+        except (WhatsAppMediaError, TranscriptionError):
+            raise
+        except AudioError as exc:
             return f"⚠️ Səsli mesaj emal edilə bilmədi ({exc.code}).", f"audio_error:{exc.code}"
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -198,7 +196,7 @@ class WhatsAppMessageService:
                 language=tr.language,
                 transcription=tr,
                 source_metadata={"wa_id": event.wa_id, "media_id": event.media_id},
-            ),
+            ), webhook_claim=claim,
         )
         if not self._s.whatsapp_reply_on_ingest:
             return None, "ingested_voice"
@@ -209,7 +207,7 @@ class WhatsAppMessageService:
         )
 
     async def _handle_text(
-        self, tenant_id: str, user_id: str, event: InboundWhatsAppEvent
+        self, tenant_id: str, user_id: str, event: InboundWhatsAppEvent, claim: WebhookClaim
     ) -> tuple[str | None, str]:
         text = (event.text or "").strip()
         if len(text) < 2:
@@ -218,7 +216,7 @@ class WhatsAppMessageService:
         parsed = self._qu.parse(text, reference_date=event.message_timestamp.date())
 
         if parsed.action_kind == "deletion_request":
-            return await self._handle_deletion(tenant_id, user_id, event.wa_id)
+            return await self._handle_deletion(tenant_id, user_id, event.wa_id, claim)
 
         if parsed.action_kind == "memory_query" and looks_like_question(text):
             chat_res = await self._rag.answer(
@@ -246,7 +244,7 @@ class WhatsAppMessageService:
                 message_timestamp=event.message_timestamp,
                 language=parsed.language,
                 source_metadata={"wa_id": event.wa_id},
-            ),
+            ), webhook_claim=claim,
         )
         if not self._s.whatsapp_reply_on_ingest:
             return None, "ingested_text"
@@ -257,8 +255,12 @@ class WhatsAppMessageService:
         )
 
     async def _handle_deletion(
-        self, tenant_id: str, user_id: str, wa_id: str
+        self, tenant_id: str, user_id: str, wa_id: str, claim: WebhookClaim,
     ) -> tuple[str, str]:
+        if not await reserve_memory_delete(self._session, claim):
+            await self._session.commit()
+            return "ℹ️ Silinmə sorğusu artıq icra edilib.", "delete_already_applied"
+        await MemoryRepository(self._session).lock_scope(tenant_id, user_id)
         stmt = (
             select(SourceMessage)
             .where(
@@ -271,8 +273,11 @@ class WhatsAppMessageService:
         )
         last_msg = (await self._session.execute(stmt)).scalar_one_or_none()
         if last_msg is None:
+            await self._session.commit()
             return "ℹ️ Silinəcək saxlanılmış mesaj tapılmadı.", "delete_not_found"
         res = await self._retrieval.delete_message_memory(tenant_id, user_id, last_msg.id)
+        if res.qdrant_delete_pending:
+            return "🗑️ Mesaj yaddaşdan çıxarıldı. Vektorların silinməsi növbədədir.", "delete_pending"
         return (
             f"🗑️ Son mesajınız yaddaşdan tam silindi (Qdrant: {res.deleted_qdrant_points} vektor).",
             "deleted_last_message",

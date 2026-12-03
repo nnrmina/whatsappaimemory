@@ -10,5 +10,31 @@ storage/temp/*
 *.ogg
 *.wav
 *.mp3
-models/
+/models/
 tests/data/audio/*
+
+# Local credentials, exports and workstation environments
+.env.*
+!.env.example
+.venv-*/
+backups/
+*.dump
+*.sql
+*.pem
+*.key
+.aws/
+
+# Generated evaluations may contain model output or source text.
+/benchmarks/analysis/results/
+/benchmarks/audio/
+/benchmarks/llm/raw/
+/benchmarks/llm/scores.json
+/benchmarks/llm_v2/raw/
+/benchmarks/llm_v2/scores.json
+/benchmarks/model_comparison/
+/benchmarks/summary/results.json
+*.opus
+*.m4a
+*.flac
+*.sql.gz
+*.pgdump

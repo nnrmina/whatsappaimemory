@@ -1,37 +1,31 @@
 """Official Meta WhatsApp Cloud API webhook endpoints (Phase 6)."""
 import hmac
+import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 
 from app.core.config import Settings, get_settings
-from app.database.postgres import get_sessionmaker
 from app.schemas.whatsapp import InboundWhatsAppEvent
-from app.services.whatsapp_message_service import WhatsAppMessageService
 from app.services.whatsapp_service import extract_inbound_events, verify_webhook_signature
-from app.workers.ingestion_worker import process_whatsapp_event_task
+from app.services.webhook_dispatch import persist_inbound
+from app.workers.ingestion_worker import publish_inbound
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/webhooks/whatsapp", tags=["whatsapp"])
 
 
-async def _fallback_process(event_data: dict) -> None:
-    event = InboundWhatsAppEvent.model_validate(event_data)
-    async with get_sessionmaker()() as session:
-        await WhatsAppMessageService(session).process_event(event)
-
-
-def enqueue_event(event: InboundWhatsAppEvent, background_tasks: BackgroundTasks) -> str:
-    """Enqueue to durable Celery/Redis; fall back to FastAPI BackgroundTasks if broker is down."""
-    payload = event.model_dump(mode="json")
+async def enqueue_event(event: InboundWhatsAppEvent) -> str:
+    """Acknowledge only after the normalized payload commits."""
     try:
-        process_whatsapp_event_task.delay(payload)
-        return "celery"
-    except Exception:
-        logger.warning("Celery broker unavailable; falling back to in-process background task")
-        background_tasks.add_task(_fallback_process, payload)
-        return "background_task"
+        event_id = await persist_inbound(event)
+    except Exception as exc:
+        logger.warning("Inbound webhook was not persisted (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="message_queue_unavailable") from None
+    if event_id is None:
+        return "duplicate"
+    return "celery" if await asyncio.to_thread(publish_inbound, event_id) else "postgresql"
 
 
 @router.get("")
@@ -58,7 +52,6 @@ async def verify_webhook(
 @router.post("")
 async def receive_webhook(
     request: Request,
-    background_tasks: BackgroundTasks,
     x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
     settings: Settings = Depends(get_settings),
 ) -> dict:
@@ -77,5 +70,5 @@ async def receive_webhook(
         raise HTTPException(400, "invalid_json") from exc
 
     events = extract_inbound_events(payload)
-    backends = [enqueue_event(ev, background_tasks) for ev in events]
+    backends = [await enqueue_event(ev) for ev in events]
     return {"status": "accepted", "queued": len(events), "backends": backends}

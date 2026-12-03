@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 import hashlib
 import hmac
 import json
@@ -83,7 +84,7 @@ def test_webhook_post_signature_and_enqueue(monkeypatch):
     }
     raw = json.dumps(payload).encode()
     queued = []
-    monkeypatch.setattr(api_wa, "enqueue_event", lambda ev, bg: queued.append(ev) or "celery")
+    monkeypatch.setattr(api_wa, "enqueue_event", AsyncMock(side_effect=lambda ev: queued.append(ev) or "celery"))
     app.dependency_overrides[get_settings] = lambda: Settings(**S)
     try:
         c = TestClient(app)

@@ -6,7 +6,9 @@ from app.core.config import Settings
 BASE = dict(postgres_db="d", postgres_user="u", postgres_password="p", _env_file=None)
 
 
-def test_database_url():
+def test_database_url(monkeypatch):
+    monkeypatch.delenv("POSTGRES_HOST", raising=False)
+    monkeypatch.delenv("POSTGRES_PORT", raising=False)
     s = Settings(**BASE)
     assert s.database_url == "postgresql+asyncpg://u:p@localhost:5432/d"
 

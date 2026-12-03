@@ -4,6 +4,7 @@ import base64
 import binascii
 import hmac
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import httpx
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AudioTooLargeError, EvolutionMediaError
 from app.schemas.evolution import NormalizedEvolutionMessage
+from app.services.evolution_identity import is_chat_allowed as is_chat_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -31,36 +33,22 @@ def verify_evolution_secret(
             provided = parts[1].strip()
     if not provided:
         return False
-    return hmac.compare_digest(provided.strip(), expected_secret)
-
-
-def is_chat_allowed(
-    chat_id: str,
-    allowed_chats: list[str],
-    require_allowlist: bool,
-) -> bool:
-    """Authorize only explicitly allowlisted chat JIDs or phone numbers."""
-    if not allowed_chats:
-        return not require_allowlist
-    clean_chat = chat_id.strip().casefold()
-    bare_num = clean_chat.split("@", 1)[0]
-    for entry in allowed_chats:
-        e = entry.strip().casefold()
-        if not e:
-            continue
-        if e == clean_chat or e == bare_num:
-            return True
-    return False
+    return hmac.compare_digest(provided.strip().encode(), expected_secret.encode())
 
 
 def _unwrap_message(msg: dict) -> dict:
     """Unwrap ephemeral/viewOnce wrappers if present."""
-    for wrapper in ("ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2"):
-        if isinstance(msg.get(wrapper), dict):
-            inner = msg[wrapper].get("message")
-            if isinstance(inner, dict):
-                return inner
-    return msg
+    for _ in range(8):
+        for wrapper in ("ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2",
+                        "viewOnceMessageV2Extension"):
+            container = msg.get(wrapper)
+            if isinstance(container, dict) and isinstance(container.get("message"), dict):
+                msg = container["message"]
+                break
+        else:
+            return msg
+
+    return {}
 
 
 def extract_evolution_messages(payload: dict) -> list[NormalizedEvolutionMessage]:
@@ -69,7 +57,9 @@ def extract_evolution_messages(payload: dict) -> list[NormalizedEvolutionMessage
     if raw_event != "messages.upsert":
         return []
 
-    instance = str(payload.get("instance") or "").strip() or "default"
+    instance = payload.get("instance")
+    if not isinstance(instance, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,59}", instance):
+        return []
     data = payload.get("data")
     if isinstance(data, dict):
         items = [data]
@@ -80,24 +70,48 @@ def extract_evolution_messages(payload: dict) -> list[NormalizedEvolutionMessage
 
     results: list[NormalizedEvolutionMessage] = []
     for item in items:
-        key = item.get("key") or {}
-        msg_id = str(key.get("id") or "").strip()
-        chat_id = str(key.get("remoteJid") or "").strip()
-        if not msg_id or not chat_id or chat_id == "status@broadcast":
+        key = item.get("key")
+        if not isinstance(key, dict):
+            continue
+        msg_id = key.get("id")
+        chat_id = key.get("remoteJid")
+        from_me = key.get("fromMe")
+        if (not isinstance(msg_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", msg_id)
+                or len(f"evo:{instance}:{msg_id}") > 128
+                or not isinstance(chat_id, str) or not 0 < len(chat_id) <= 64
+                or chat_id == "status@broadcast" or type(from_me) is not bool):
             continue
 
-        from_me = bool(key.get("fromMe", False))
-        direction = "outbound" if from_me else "inbound"
-        participant = key.get("participant") or item.get("participant")
+        item_participant = item.get("participant")
+        participant = key.get("participant") or item_participant
+        chat_id_alt = key.get("remoteJidAlt")
+        participant_alt = key.get("participantAlt")
+        if any(value is not None and (not isinstance(value, str) or not 0 < len(value) <= 64)
+               for value in (participant, chat_id_alt, participant_alt, item_participant)):
+            continue
         push_name = item.get("pushName")
-
         ts_raw = item.get("messageTimestamp")
+        if not (type(ts_raw) is int or isinstance(ts_raw, str) and ts_raw.isascii() and ts_raw.isdecimal()):
+            continue
         try:
+            if int(ts_raw) <= 0:
+                continue
             ts = datetime.fromtimestamp(int(ts_raw), tz=timezone.utc)
-        except (TypeError, ValueError):
-            ts = datetime.now(timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            continue
 
-        msg = _unwrap_message(item.get("message") or {})
+        raw_message = item.get("message")
+        if not isinstance(raw_message, dict):
+            continue
+        msg = _unwrap_message(raw_message)
+        fields = dict(
+            external_message_id=msg_id, instance=instance, chat_id=chat_id,
+            chat_id_alt=chat_id_alt, from_me=from_me, direction="outbound" if from_me else "inbound",
+            participant=participant, participant_alt=participant_alt,
+            item_participant=item_participant,
+            sender_name=push_name[:256] if isinstance(push_name, str) else None,
+            message_timestamp=ts, raw_message_key=key,
+        )
         if not msg:
             continue
 
@@ -108,17 +122,7 @@ def extract_evolution_messages(payload: dict) -> list[NormalizedEvolutionMessage
         if isinstance(text_body, str) and text_body.strip():
             results.append(
                 NormalizedEvolutionMessage(
-                    external_message_id=msg_id,
-                    instance=instance,
-                    chat_id=chat_id,
-                    from_me=from_me,
-                    direction=direction,
-                    participant=str(participant) if participant else None,
-                    sender_name=str(push_name) if push_name else None,
-                    message_type="text",
-                    text=text_body.strip(),
-                    message_timestamp=ts,
-                    raw_message_key=key,
+                    **fields, message_type="text", text=text_body.strip(),
                 )
             )
             continue
@@ -129,21 +133,31 @@ def extract_evolution_messages(payload: dict) -> list[NormalizedEvolutionMessage
             inline_b64 = msg.get("base64") or item.get("base64")
             results.append(
                 NormalizedEvolutionMessage(
-                    external_message_id=msg_id,
-                    instance=instance,
-                    chat_id=chat_id,
-                    from_me=from_me,
-                    direction=direction,
-                    participant=str(participant) if participant else None,
-                    sender_name=str(push_name) if push_name else None,
-                    message_type="voice" if is_ptt else "audio",
-                    media_base64=str(inline_b64) if isinstance(inline_b64, str) else None,
-                    mime_type=audio_msg.get("mimetype"),
-                    message_timestamp=ts,
-                    raw_message_key=key,
+                    **fields, message_type="voice" if is_ptt else "audio",
+                    media_base64=inline_b64 if isinstance(inline_b64, str) else None,
+                    mime_type=audio_msg["mimetype"] if isinstance(audio_msg.get("mimetype"), str) else None,
                 )
             )
     return results
+
+
+def decode_voice_media(b64_data: str, max_audio_bytes: int) -> bytes:
+    """Validate available bytes without contacting Evolution."""
+    if "," in b64_data and b64_data.startswith("data:"):
+        b64_data = b64_data.split(",", 1)[1]
+
+    if len(b64_data) > 4 * ((max_audio_bytes + 2) // 3):
+        raise AudioTooLargeError("evolution media exceeds max_audio_bytes")
+    try:
+        raw_bytes = base64.b64decode(b64_data, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise EvolutionMediaError("invalid_base64_media") from exc
+
+    if not raw_bytes:
+        raise EvolutionMediaError("empty_media")
+    if len(raw_bytes) > max_audio_bytes:
+        raise AudioTooLargeError("evolution media exceeds max_audio_bytes")
+    return raw_bytes
 
 
 class EvolutionAPIClient:
@@ -173,16 +187,7 @@ class EvolutionAPIClient:
                 raise EvolutionMediaError("evolution_api_key_missing")
             b64_data = await self._fetch_base64(instance, message_key)
 
-        if "," in b64_data and b64_data.startswith("data:"):
-            b64_data = b64_data.split(",", 1)[1]
-
-        try:
-            raw_bytes = base64.b64decode(b64_data, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise EvolutionMediaError("invalid_base64_media") from exc
-
-        if len(raw_bytes) > self._s.max_audio_bytes:
-            raise AudioTooLargeError("evolution media exceeds max_audio_bytes")
+        raw_bytes = decode_voice_media(b64_data, self._s.max_audio_bytes)
         dest_path.write_bytes(raw_bytes)
         return dest_path
 

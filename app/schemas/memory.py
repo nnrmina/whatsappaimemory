@@ -120,3 +120,4 @@ class MemoryDeleteResult(BaseModel):
     source_message_id: uuid.UUID
     deleted_postgres: bool
     deleted_qdrant_points: int
+    qdrant_delete_pending: bool = False

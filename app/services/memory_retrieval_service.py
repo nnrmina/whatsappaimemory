@@ -16,6 +16,7 @@ from app.schemas.memory import (
     SemanticSearchResponse,
 )
 from app.services.embedding_service import EmbeddingService
+from app.services.memory_ingestion_service import MemoryIngestionService
 
 
 class MemoryRetrievalService:
@@ -51,6 +52,7 @@ class MemoryRetrievalService:
             language=req.language,
             limit=req.limit,
         )
+        raw_hits = await self._repo.filter_active_vector_hits(tenant_id, user_id, raw_hits)
         return SemanticSearchResponse(
             query=req.query,
             embedding_model=self._embed.model_name,
@@ -85,16 +87,17 @@ class MemoryRetrievalService:
     async def delete_message_memory(
         self, tenant_id: str, user_id: str, message_id: uuid.UUID
     ) -> MemoryDeleteResult:
-        found, point_ids = await self._repo.delete_message(tenant_id, user_id, message_id)
-        if not found:
+        marker = await self._repo.delete_message(tenant_id, user_id, message_id)
+        if marker is None:
             raise MemoryNotFoundError("message_not_found")
         await self._session.commit()
-        deleted_qdrant = 0
-        if point_ids:
-            deleted_qdrant = await self._qdrant.delete_by_point_ids(point_ids)
-        await self._qdrant.delete_by_message(tenant_id, user_id, message_id)
+        await MemoryIngestionService(
+            self._session, embedding_service=self._embed, qdrant_repo=self._qdrant, settings=self._s,
+        ).retry_pending_outbox(tenant_id, user_id, message_id=message_id)
+        marker = await self._repo.get_delete_marker(tenant_id, user_id, message_id) or marker
         return MemoryDeleteResult(
             source_message_id=message_id,
             deleted_postgres=True,
-            deleted_qdrant_points=deleted_qdrant,
+            deleted_qdrant_points=marker.payload.get("point_count", 0),
+            qdrant_delete_pending=marker.status != "synced",
         )

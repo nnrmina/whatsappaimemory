@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16@sha256:dd2bf3ce2dc83a81674cf7f217fcfd8a5009a4b325dda5b843bfee82a06cff6f
+    environment:
+      POSTGRES_DB: wam_e2e
+      POSTGRES_USER: wam_e2e
+      POSTGRES_PASSWORD: ${WAM_E2E_POSTGRES_PASSWORD:?Set the isolated test password}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - e2e_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wam_e2e -d wam_e2e"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
+    ports:
+      - "127.0.0.1:16333:6333"
+    volumes:
+      - e2e_qdrantdata:/qdrant/storage
+
+volumes:
+  e2e_pgdata:
+  e2e_qdrantdata:

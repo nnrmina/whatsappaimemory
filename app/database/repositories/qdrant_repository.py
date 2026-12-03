@@ -7,13 +7,14 @@ from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
+    HasIdCondition,
     MatchAny,
     MatchValue,
     PayloadSchemaType,
-    PointIdsList,
     PointStruct,
     Range,
     VectorParams,
+    WriteOrdering,
 )
 
 from app.core.config import Settings, get_settings
@@ -51,12 +52,16 @@ class QdrantMemoryRepository:
     async def ensure_collection(self) -> None:
         """Create collection (COSINE, 1024-dim) and payload indexes if missing."""
         try:
-            exists = await self._client.collection_exists(self._collection)
-            if not exists:
-                await self._client.create_collection(
-                    collection_name=self._collection,
-                    vectors_config=VectorParams(size=self._dim, distance=Distance.COSINE),
-                )
+            if not await self._client.collection_exists(self._collection):
+                try:
+                    await self._client.create_collection(
+                        collection_name=self._collection,
+                        vectors_config=VectorParams(size=self._dim, distance=Distance.COSINE),
+                    )
+                except Exception:
+                    if not await self._client.collection_exists(self._collection):
+                        raise
+            existing = (await self._client.get_collection(self._collection)).payload_schema
             for field, schema in (
                 ("tenant_id", PayloadSchemaType.KEYWORD),
                 ("user_id", PayloadSchemaType.KEYWORD),
@@ -67,6 +72,8 @@ class QdrantMemoryRepository:
                 ("source_message_id", PayloadSchemaType.KEYWORD),
                 ("message_timestamp", PayloadSchemaType.INTEGER),
             ):
+                if field in existing:
+                    continue
                 await self._client.create_payload_index(
                     collection_name=self._collection,
                     field_name=field,
@@ -79,42 +86,49 @@ class QdrantMemoryRepository:
         if not points:
             return
         try:
-            await self._client.upsert(collection_name=self._collection, points=points, wait=True)
+            await self._client.upsert(collection_name=self._collection, points=points, wait=True,
+                                      ordering=WriteOrdering.STRONG)
         except Exception as exc:
             raise VectorStoreError(f"qdrant upsert failed: {type(exc).__name__}") from exc
 
-    async def delete_by_point_ids(self, point_ids: list[str]) -> int:
-        if not point_ids:
-            return 0
-        try:
-            await self._client.delete(
-                collection_name=self._collection,
-                points_selector=PointIdsList(points=point_ids),
-                wait=True,
-            )
-            return len(point_ids)
-        except Exception as exc:
-            raise VectorStoreError(f"qdrant delete failed: {type(exc).__name__}") from exc
+    async def delete_by_point_ids(
+        self, tenant_id: str, user_id: str, source_message_id: uuid.UUID,
+        point_ids: list[str],
+    ) -> None:
+        if point_ids:
+            await self._delete(tenant_id, user_id, source_message_id, point_ids)
 
     async def delete_by_message(
-        self, tenant_id: str, user_id: str, source_message_id: uuid.UUID
-    ) -> None:
-        """Delete all vectors belonging to a message within the verified tenant/user scope."""
+        self, tenant_id: str, user_id: str, source_message_id: uuid.UUID,
+    ) -> int:
+        return await self._delete(tenant_id, user_id, source_message_id)
+
+    async def _delete(
+        self, tenant_id: str, user_id: str, source_message_id: uuid.UUID,
+        point_ids: list[str] | None = None,
+    ) -> int:
+        must = [
+            FieldCondition(key="tenant_id", match=MatchValue(value=tenant_id)),
+            FieldCondition(key="user_id", match=MatchValue(value=user_id)),
+            FieldCondition(key="source_message_id", match=MatchValue(value=str(source_message_id))),
+        ]
+        if point_ids is not None:
+            must.append(HasIdCondition(has_id=point_ids))
         try:
-            flt = Filter(
-                must=[
-                    FieldCondition(key="tenant_id", match=MatchValue(value=tenant_id)),
-                    FieldCondition(key="user_id", match=MatchValue(value=user_id)),
-                    FieldCondition(
-                        key="source_message_id", match=MatchValue(value=str(source_message_id))
-                    ),
-                ]
-            )
+            if not await self._client.collection_exists(self._collection):
+                return 0
+            selector = Filter(must=must)
+            count = 0
+            if point_ids is None:
+                result = await self._client.count(self._collection, count_filter=selector, exact=True)
+                count = result.count
             await self._client.delete(
-                collection_name=self._collection, points_selector=flt, wait=True
+                collection_name=self._collection, points_selector=selector,
+                wait=True, ordering=WriteOrdering.STRONG,
             )
+            return count
         except Exception as exc:
-            raise VectorStoreError(f"qdrant delete by message failed: {type(exc).__name__}") from exc
+            raise VectorStoreError(f"qdrant delete failed: {type(exc).__name__}") from exc
 
     async def search(
         self,

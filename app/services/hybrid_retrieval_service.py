@@ -95,6 +95,7 @@ class HybridRetrievalService:
                         stale_outbox = True
                         warnings.append("stale_outbox_pending")
                 except Exception:
+                    await self._session.rollback()
                     stale_outbox = True
                     warnings.append("stale_outbox_pending")
 
@@ -158,6 +159,7 @@ class HybridRetrievalService:
                 warnings.append(f"vector_retrieval_unavailable:{exc.code}")
 
         # 3. Hydrate and verify PostgreSQL source messages for Qdrant hits (filters out deleted msgs)
+        qdrant_hits = await self._repo.filter_active_vector_hits(tenant_id, user_id, qdrant_hits)
         q_msg_ids: list[uuid.UUID] = []
         for h in qdrant_hits:
             try:

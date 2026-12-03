@@ -1,6 +1,7 @@
 """Source-grounded AI analysis orchestration service (Phase 3)."""
 import re
 import time
+import unicodedata
 from datetime import date
 
 from app.core.config import Settings, get_settings
@@ -18,6 +19,8 @@ from app.schemas.analysis import (
 )
 from app.schemas.transcription import TranscriptionResult
 from app.services.llm_service import LLMService
+from app.services.project_reference import is_generic_project, resolve_project_reference
+from app.services.uncertainty import preserve_source_uncertainty
 
 _NON_WORD_RE = re.compile(r"[^\w]+")
 _SPACE_RE = re.compile(r"\s+")
@@ -73,6 +76,22 @@ def is_entity_grounded(entity: str, source_text: str) -> bool:
         if any(st.startswith(stem) or et.startswith(st[:4]) for st in src_tokens if len(st) >= 2):
             return True
     return False
+
+
+def is_fact_entity_grounded(entity: str, evidence: str) -> bool:
+    """Require all contiguous name tokens, allowing known project inflections."""
+    def tokens(value: str) -> list[str]:
+        return _normalize(unicodedata.normalize("NFC", value)).split()
+
+    name, source = tokens(entity), tokens(evidence)
+    forms = {
+        "layihə": {"layihə", "layihəsi", "layihəsinin", "layihəsinə", "layihəni", "layihədə", "layihədən"},
+        "layihəsi": {"layihəsi", "layihəsinin", "layihəsinə", "layihəsini", "layihəsində", "layihəsindən"},
+    }
+    return bool(name) and any(
+        all(a == b or b in forms.get(a, set()) for a, b in zip(name, source[i:i + len(name)]))
+        for i in range(len(source) - len(name) + 1)
+    )
 
 
 class AnalysisService:
@@ -173,8 +192,15 @@ class AnalysisService:
         for d in extracted.dates:
             if is_evidence_grounded(d.evidence, src):
                 iso_val = None if _is_ambiguous_date_expr(d.text, d.evidence) else d.iso
+                year_source = "unknown"
+                if iso_val:
+                    years = set(re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", d.evidence))
+                    if iso_val[:4] in years and len(years) == 1:
+                        year_source = "explicit"
+                    elif not years:
+                        year_source = "inferred"
                 dates.append(DateReference(
-                    text=d.text, iso=iso_val, evidence=d.evidence,
+                    text=d.text, iso=iso_val, year_source=year_source, evidence=d.evidence,
                     grounded=True, source_message_id=msg_id,
                 ))
             else:
@@ -221,8 +247,14 @@ class AnalysisService:
         facts: list[FactExtraction] = []
         for f in extracted.facts:
             if is_evidence_grounded(f.evidence, src):
+                grounded_entity = bool(f.entity_name and f.entity_type and is_fact_entity_grounded(f.entity_name, f.evidence))
+                entity_name = f.entity_name.strip() if grounded_entity and f.entity_name else None
+                if entity_name and f.entity_type == "project" and is_generic_project(entity_name):
+                    entity_name = resolve_project_reference(src, f.evidence, extracted.facts)
                 facts.append(FactExtraction(
                     text=f.text, confirmation_status="stated",
+                    entity_name=entity_name,
+                    entity_type=f.entity_type if entity_name else None,
                     evidence=f.evidence, grounded=True, source_message_id=msg_id,
                 ))
             else:
@@ -234,7 +266,7 @@ class AnalysisService:
         tps = (eval_count / eval_seconds) if eval_seconds > 0 and eval_count > 0 else None
         lang = payload.language or (None if extracted.language == "unknown" else extracted.language)
 
-        return AnalysisResult(
+        result = AnalysisResult(
             source_message_id=msg_id,
             sent_at=payload.sent_at,
             model=model,
@@ -263,3 +295,4 @@ class AnalysisService:
                 tokens_per_second=round(tps, 2) if tps is not None else None,
             ),
         )
+        return preserve_source_uncertainty(result, src)

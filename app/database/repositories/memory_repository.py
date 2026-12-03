@@ -1,9 +1,11 @@
 """PostgreSQL memory repository: idempotent persistence, entity resolution, temporal facts, outbox."""
 import re
+import json
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models.memory import (
@@ -20,19 +22,18 @@ from app.database.models.memory import (
 from app.database.repositories.qdrant_repository import deterministic_point_id
 from app.schemas.analysis import AnalysisResult
 from app.schemas.memory import FactHistoryOut, MemoryIngestionRequest, MessageMemoryOut
+from app.services.analysis_service import is_evidence_grounded, is_fact_entity_grounded
+from app.services.project_reference import is_generic_project, resolve_project_reference
+from app.services.uncertainty import has_uncertainty, preserve_source_uncertainty
 
 _ORG_HINTS = {
     "group", "ltd", "llc", "inc", "corp", "corporation", "company", "bank", "mmc", "asc",
     "qsc", "holding", "agency", "studio", "şirkət", "şirkəti", "bankı", "qrup",
     "банк", "группа", "ооо", "зао", "оао", "компания",
 }
-_UNCONFIRMED_HINTS = (
-    "pending", "not confirmed", "unconfirmed", "maybe", "possible",
-    "ola bilsin", "bəlkə", "təsdiqlənməyib", "dəqiq deyil",
-    "возможно", "не подтвержд", "пока не",
-)
 _CURRENCY_RE = re.compile(r"\b(AZN|USD|EUR|RUB|manat|dollar|avro|евро|руб(?:л[яей]*)?)\b", re.IGNORECASE)
 _SPACE_RE = re.compile(r"\s+")
+_NAMED_PROJECT_RE = re.compile(r"\b([^\W\d_]+)\s+layihə(?:si|sinin|sinə|sini|sində|sindən)?\b", re.IGNORECASE)
 
 _PREDICATE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     ("budget", ("budget", "büdcə", "бюджет")),
@@ -56,7 +57,7 @@ def looks_like_organization(name: str) -> bool:
 def parse_fact_structure(text: str, entities: list[str]) -> tuple[str, str, str, str | None, str]:
     """Extract (subject, predicate, value, unit_or_currency, confirmation_status) deterministically."""
     normed = normalize_name(text)
-    conf_status = "unconfirmed" if any(h in normed for h in _UNCONFIRMED_HINTS) else "stated"
+    conf_status = "unconfirmed" if has_uncertainty(text) else "stated"
 
     curr_match = _CURRENCY_RE.search(text)
     unit = curr_match.group(1) if curr_match else None
@@ -73,7 +74,10 @@ def parse_fact_structure(text: str, entities: list[str]) -> tuple[str, str, str,
             subject = normalize_name(ent)
             break
     if subject == "general":
-        if "project" in normed or "layihə" in normed or "проект" in normed:
+        named_project = _NAMED_PROJECT_RE.search(normed)
+        if named_project and named_project.group(1) not in {"bu", "bir", "həmin", "deyəsən"}:
+            subject = f"{named_project.group(1)} layihəsi"
+        elif "project" in normed or "layihə" in normed or "проект" in normed:
             subject = "project"
         elif "contract" in normed or "müqavilə" in normed or "договор" in normed:
             subject = "contract"
@@ -95,7 +99,7 @@ class MemoryRepository:
             SourceMessage.user_id == user_id,
             SourceMessage.external_message_id == external_message_id,
         )
-        return (await self._s.execute(stmt)).scalar_one_or_none()
+        return (await self._s.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
 
     async def get_source_by_id(
         self, tenant_id: str, user_id: str, message_id: uuid.UUID
@@ -105,65 +109,76 @@ class MemoryRepository:
             SourceMessage.user_id == user_id,
             SourceMessage.id == message_id,
         )
-        return (await self._s.execute(stmt)).scalar_one_or_none()
+        return (await self._s.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
 
     async def upsert_entity(
         self, tenant_id: str, user_id: str, entity_type: str, canonical_name: str
     ) -> Entity:
         norm = normalize_name(canonical_name)
+        await self._s.execute(
+            pg_insert(Entity).values(
+                tenant_id=tenant_id, user_id=user_id, entity_type=entity_type,
+                canonical_name=canonical_name.strip(), normalized_name=norm, aliases=[],
+            ).on_conflict_do_nothing(constraint="uq_entity_norm")
+        )
         stmt = select(Entity).where(
             Entity.tenant_id == tenant_id,
             Entity.user_id == user_id,
             Entity.entity_type == entity_type,
             Entity.normalized_name == norm,
         )
-        existing = (await self._s.execute(stmt)).scalar_one_or_none()
-        if existing is not None:
-            if canonical_name not in existing.aliases and canonical_name != existing.canonical_name:
-                existing.aliases = [*existing.aliases, canonical_name]
-            return existing
-        entity = Entity(
-            tenant_id=tenant_id,
-            user_id=user_id,
-            entity_type=entity_type,
-            canonical_name=canonical_name.strip(),
-            normalized_name=norm,
-            aliases=[],
-        )
-        self._s.add(entity)
-        await self._s.flush()
-        return entity
+        return (await self._s.execute(stmt)).scalar_one()
 
-    async def clear_derived_for_reprocess(
+    async def lock_scope(self, tenant_id: str, user_id: str) -> None:
+        """Serialize writes and vector dispatch for one memory scope."""
+        await self._s.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
+            {"scope": json.dumps([tenant_id, user_id], ensure_ascii=False)},
+        )
+
+    async def _remove_derived(
         self, tenant_id: str, user_id: str, source_message_id: uuid.UUID
-    ) -> list[str]:
-        """Remove derived rows and outbox for reprocessing; returns old Qdrant point IDs."""
-        outbox_rows = (
-            await self._s.execute(
-                select(VectorOutbox.point_id).where(
-                    VectorOutbox.tenant_id == tenant_id,
-                    VectorOutbox.user_id == user_id,
-                    VectorOutbox.source_message_id == source_message_id,
-                )
-            )
-        ).scalars().all()
-        for model in (
-            ActionItemRecord,
-            DecisionRecord,
-            FactRecord,
-            ProposalCommitmentRecord,
-            MemoryRelationship,
-            VectorOutbox,
-        ):
-            await self._s.execute(
-                delete(model).where(
-                    model.tenant_id == tenant_id,
-                    model.user_id == user_id,
-                    model.source_message_id == source_message_id,
-                )
-            )
-        await self._s.flush()
-        return [str(pid) for pid in outbox_rows]
+    ) -> None:
+        keys = (await self._s.execute(
+            select(FactRecord.subject_entity_id, FactRecord.predicate).where(
+                FactRecord.tenant_id == tenant_id, FactRecord.user_id == user_id,
+                FactRecord.source_message_id == source_message_id,
+                FactRecord.subject_entity_id.is_not(None), FactRecord.predicate != "statement",
+                FactRecord.confirmation_status == "stated",
+            ).distinct()
+        )).all()
+        for model in (ActionItemRecord, DecisionRecord, FactRecord,
+                      ProposalCommitmentRecord, MemoryRelationship):
+            await self._s.execute(delete(model).where(
+                model.tenant_id == tenant_id, model.user_id == user_id,
+                model.source_message_id == source_message_id,
+            ))
+        for entity_id, predicate in keys:
+            await self._rebuild_fact_history(tenant_id, user_id, entity_id, predicate)
+
+    async def _rebuild_fact_history(
+        self, tenant_id: str, user_id: str, entity_id: uuid.UUID, predicate: str,
+        new_fact_id: uuid.UUID | None = None,
+    ) -> int:
+        stmt = select(FactRecord).where(
+            FactRecord.tenant_id == tenant_id, FactRecord.user_id == user_id,
+            FactRecord.subject_entity_id == entity_id, FactRecord.predicate == predicate,
+            FactRecord.confirmation_status == "stated",
+        ).join(SourceMessage, FactRecord.source_message_id == SourceMessage.id).order_by(
+            FactRecord.observation_timestamp, SourceMessage.external_message_id, FactRecord.id
+        )
+        history = (await self._s.execute(stmt)).scalars().all()
+        superseded = 0
+        for index, fact in enumerate(history):
+            successor = history[index + 1] if index + 1 < len(history) else None
+            if fact.id != new_fact_id and fact.is_current and successor is not None:
+                superseded += 1
+            fact.version = index + 1
+            fact.is_current = successor is None
+            fact.valid_from = fact.observation_timestamp
+            fact.valid_to = successor.observation_timestamp if successor else None
+            fact.superseded_by_id = successor.id if successor else None
+        return superseded
 
     async def persist_extraction(
         self,
@@ -177,14 +192,34 @@ class MemoryRepository:
         existing_msg: SourceMessage | None = None,
     ) -> tuple[SourceMessage, dict[str, int], list[VectorOutbox]]:
         """Persist source message, entities, structured memories, temporal links, and outbox."""
-        if existing_msg is not None:
-            msg = existing_msg
-            msg.original_text = original_text
-            msg.transcription_text = transcription_text
-            msg.original_language = analysis.language or req.language
-            msg.message_timestamp = req.message_timestamp
+        await self.lock_scope(tenant_id, user_id)
+        current = await self.get_source_by_external_id(tenant_id, user_id, req.external_message_id)
+        if req.reprocess and (current is None or existing_msg is None or current.id != existing_msg.id):
+            raise ValueError("source message is unavailable for reprocessing")
+        if current is not None and not req.reprocess:
+            return current, {}, []
+
+        if current is not None:
+            source_text = current.transcription_text or current.original_text or ""
+        else:
+            source_text = transcription_text or original_text or ""
+        analysis = preserve_source_uncertainty(analysis, source_text)
+
+        generation = None
+        if current is not None:
+            msg = current
+            original_text, transcription_text = msg.original_text, msg.transcription_text
+            await self._remove_derived(tenant_id, user_id, msg.id)
+            # Drop the previous payload and cancel any unsent upserts atomically.
+            await self._s.execute(update(VectorOutbox).where(
+                VectorOutbox.tenant_id == tenant_id, VectorOutbox.user_id == user_id,
+                VectorOutbox.source_message_id == msg.id, VectorOutbox.operation == "upsert",
+            ).values(
+                operation="delete", status="pending", text_to_embed="", payload={},
+                attempts=0, last_error=None, last_attempt_at=None, synced_at=None,
+            ))
+            generation = uuid.uuid4()
             msg.processing_status = "processing"
-            msg.source_metadata = req.source_metadata
             msg.analysis_payload = analysis.model_dump(mode="json")
             action = "reprocess"
         else:
@@ -288,7 +323,7 @@ class MemoryRepository:
                     source_message_id=msg.id,
                     decision_text=d.text,
                     status="approved",
-                    decision_timestamp=req.message_timestamp,
+                    decision_timestamp=msg.message_timestamp,
                     evidence=d.evidence,
                 )
             )
@@ -344,18 +379,38 @@ class MemoryRepository:
         all_entity_names = [e.canonical_name for e in entity_map.values()]
         for f in analysis.facts:
             subj, pred, val, unit, conf = parse_fact_structure(f.text, all_entity_names)
+            source_text = transcription_text or original_text or ""
+            subject_entity = None
+            entity_name = f.entity_name
+            direct = bool(entity_name and is_fact_entity_grounded(entity_name, f.evidence))
+            if f.entity_type != "project" and not direct:
+                entity_name = None
+            if f.entity_type == "project" and entity_name:
+                if is_generic_project(entity_name):
+                    entity_name = resolve_project_reference(source_text, f.evidence, analysis.facts)
+                    direct = False
+                elif not direct:
+                    resolved = resolve_project_reference(source_text, f.evidence, analysis.facts)
+                    if not resolved or normalize_name(resolved) != normalize_name(entity_name):
+                        entity_name = None
+            if entity_name and f.entity_type and is_evidence_grounded(f.evidence, source_text):
+                subject_entity = await self.upsert_entity(tenant_id, user_id, f.entity_type, entity_name)
+                subj = normalize_name(entity_name)
+            if f.confirmation_status != "stated" or parse_fact_structure(f.evidence, [])[4] != "stated":
+                conf = "unconfirmed"
             new_fact = FactRecord(
                 tenant_id=tenant_id,
                 user_id=user_id,
                 source_message_id=msg.id,
                 subject=subj,
+                subject_entity_id=subject_entity.id if subject_entity else None,
                 predicate=pred,
                 value=val,
                 unit_or_currency=unit,
                 confirmation_status=conf,
                 evidence=f.evidence,
-                observation_timestamp=req.message_timestamp,
-                valid_from=req.message_timestamp,
+                observation_timestamp=msg.message_timestamp,
+                valid_from=msg.message_timestamp,
                 valid_to=None,
                 is_current=True,
                 version=1,
@@ -363,35 +418,12 @@ class MemoryRepository:
             self._s.add(new_fact)
             await self._s.flush()
 
-            if subj != "general" and pred != "statement" and conf != "unconfirmed":
-                prior_stmt = select(FactRecord).where(
-                    FactRecord.tenant_id == tenant_id,
-                    FactRecord.user_id == user_id,
-                    FactRecord.subject == subj,
-                    FactRecord.predicate == pred,
-                    FactRecord.is_current.is_(True),
-                    FactRecord.id != new_fact.id,
-                    FactRecord.observation_timestamp <= req.message_timestamp,
+            # Generic categories are not entity identities: two unrelated projects
+            # or contracts must never supersede one another solely on this basis.
+            if subject_entity is not None and pred != "statement" and conf == "stated":
+                superseded_count += await self._rebuild_fact_history(
+                    tenant_id, user_id, subject_entity.id, pred, new_fact.id,
                 )
-                priors = (await self._s.execute(prior_stmt)).scalars().all()
-                max_ver = 1
-                for old in priors:
-                    old.is_current = False
-                    old.valid_to = req.message_timestamp
-                    old.superseded_by_id = new_fact.id
-                    max_ver = max(max_ver, old.version + 1)
-                    superseded_count += 1
-                    self._s.add(
-                        MemoryAuditLog(
-                            tenant_id=tenant_id,
-                            user_id=user_id,
-                            target_type="fact",
-                            target_id=old.id,
-                            action="supersede",
-                            details={"superseded_by": str(new_fact.id), "subject": subj, "predicate": pred},
-                        )
-                    )
-                new_fact.version = max_ver
 
         # 6. Vector Outbox entries (original/transcript, summary, decisions, actions, facts)
         outbox_items = self._build_outbox_entries(
@@ -401,6 +433,7 @@ class MemoryRepository:
             analysis=analysis,
             original_text=original_text,
             transcription_text=transcription_text,
+            generation=generation,
         )
         for ob in outbox_items:
             self._s.add(ob)
@@ -437,6 +470,7 @@ class MemoryRepository:
         analysis: AnalysisResult,
         original_text: str | None,
         transcription_text: str | None,
+        generation: uuid.UUID | None,
     ) -> list[VectorOutbox]:
         entries: list[tuple[str, str, str | None]] = []
         if transcription_text and transcription_text.strip():
@@ -459,7 +493,7 @@ class MemoryRepository:
         for mtype, text, ev in entries:
             idx = type_counters.get(mtype, 0)
             type_counters[mtype] = idx + 1
-            pid = deterministic_point_id(tenant_id, user_id, msg.id, mtype, idx)
+            pid = deterministic_point_id(tenant_id, user_id, generation or msg.id, mtype, idx)
             payload = {
                 "tenant_id": tenant_id,
                 "user_id": user_id,
@@ -487,8 +521,21 @@ class MemoryRepository:
             )
         return outbox
 
+    async def get_pending_vector_scopes(self, limit: int) -> list[tuple[str, str]]:
+        """Find scopes with oldest outstanding work for the internal recovery worker."""
+        rows = (await self._s.execute(
+            select(VectorOutbox.tenant_id, VectorOutbox.user_id)
+            .where(VectorOutbox.status.in_(("pending", "failed")))
+            .group_by(VectorOutbox.tenant_id, VectorOutbox.user_id)
+            .order_by(func.min(func.coalesce(VectorOutbox.last_attempt_at, VectorOutbox.created_at)),
+                      VectorOutbox.tenant_id, VectorOutbox.user_id)
+            .limit(limit)
+        )).all()
+        return [(row.tenant_id, row.user_id) for row in rows]
+
     async def get_pending_outbox(
-        self, tenant_id: str, user_id: str, limit: int = 100
+        self, tenant_id: str, user_id: str, limit: int | None = 100,
+        *, source_message_id: uuid.UUID | None = None,
     ) -> list[VectorOutbox]:
         stmt = (
             select(VectorOutbox)
@@ -497,10 +544,47 @@ class MemoryRepository:
                 VectorOutbox.user_id == user_id,
                 VectorOutbox.status.in_(("pending", "failed")),
             )
-            .order_by(VectorOutbox.created_at)
+            .order_by(func.coalesce(VectorOutbox.last_attempt_at, VectorOutbox.created_at),
+                      VectorOutbox.created_at, VectorOutbox.id)
             .limit(limit)
         )
-        return list((await self._s.execute(stmt)).scalars().all())
+        if source_message_id is not None:
+            stmt = stmt.where(VectorOutbox.source_message_id == source_message_id)
+        return list((await self._s.execute(stmt.execution_options(populate_existing=True))).scalars().all())
+
+    async def filter_active_vector_hits(
+        self, tenant_id: str, user_id: str, hits: list[dict],
+    ) -> list[dict]:
+        """Validate point membership against the current SQL projection."""
+        candidates = []
+        for hit in hits:
+            try:
+                candidates.append((uuid.UUID(hit["point_id"]), uuid.UUID(hit["source_message_id"]), hit))
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+        if not candidates:
+            return []
+        active = set((await self._s.execute(
+            select(VectorOutbox.point_id, VectorOutbox.source_message_id).join(
+                SourceMessage, (SourceMessage.id == VectorOutbox.source_message_id)
+                & (SourceMessage.tenant_id == tenant_id) & (SourceMessage.user_id == user_id)
+            ).where(
+                VectorOutbox.tenant_id == tenant_id, VectorOutbox.user_id == user_id,
+                VectorOutbox.operation == "upsert",
+                VectorOutbox.point_id.in_([point_id for point_id, _, _ in candidates]),
+            )
+        )).tuples().all())
+        return [hit for point_id, message_id, hit in candidates if (point_id, message_id) in active]
+
+    async def has_pending_outbox(self, tenant_id: str, user_id: str, source_message_id: uuid.UUID) -> bool:
+        """Check all pending work for one message, including rows outside the current batch."""
+        stmt = select(VectorOutbox.id).where(
+            VectorOutbox.tenant_id == tenant_id,
+            VectorOutbox.user_id == user_id,
+            VectorOutbox.source_message_id == source_message_id,
+            VectorOutbox.status.in_(("pending", "failed")),
+        ).limit(1)
+        return (await self._s.execute(stmt)).scalar_one_or_none() is not None
 
     async def get_message_details(
         self, tenant_id: str, user_id: str, message_id: uuid.UUID
@@ -714,32 +798,38 @@ class MemoryRepository:
 
     async def delete_message(
         self, tenant_id: str, user_id: str, message_id: uuid.UUID
-    ) -> tuple[bool, list[str]]:
+    ) -> VectorOutbox | None:
+        await self.lock_scope(tenant_id, user_id)
+        scope = (
+            VectorOutbox.tenant_id == tenant_id, VectorOutbox.user_id == user_id,
+            VectorOutbox.source_message_id == message_id,
+        )
         msg = await self.get_source_by_id(tenant_id, user_id, message_id)
         if msg is None:
-            return False, []
-        outbox_ids = (
-            await self._s.execute(
-                select(VectorOutbox.point_id).where(
-                    VectorOutbox.tenant_id == tenant_id,
-                    VectorOutbox.user_id == user_id,
-                    VectorOutbox.source_message_id == message_id,
-                )
-            )
-        ).scalars().all()
-        self._s.add(
-            MemoryAuditLog(
-                tenant_id=tenant_id,
-                user_id=user_id,
-                target_type="source_message",
-                target_id=message_id,
-                action="delete",
-                details={"external_message_id": msg.external_message_id},
-            )
+            return await self.get_delete_marker(tenant_id, user_id, message_id)
+        await self._s.execute(delete(VectorOutbox).where(*scope))
+        marker = VectorOutbox(
+            tenant_id=tenant_id, user_id=user_id, source_message_id=message_id,
+            operation="delete_message", point_id=message_id, memory_type="",
+            text_to_embed="", payload={}, status="pending",
         )
+        self._s.add(marker)
+        self._s.add(MemoryAuditLog(
+            tenant_id=tenant_id, user_id=user_id, target_type="source_message",
+            target_id=message_id, action="delete", details={"external_message_id": msg.external_message_id},
+        ))
+        await self._remove_derived(tenant_id, user_id, message_id)
         await self._s.delete(msg)
         await self._s.flush()
-        return True, [str(pid) for pid in outbox_ids]
+        return marker
+
+    async def get_delete_marker(
+        self, tenant_id: str, user_id: str, message_id: uuid.UUID,
+    ) -> VectorOutbox | None:
+        return await self._s.scalar(select(VectorOutbox).where(
+            VectorOutbox.tenant_id == tenant_id, VectorOutbox.user_id == user_id,
+            VectorOutbox.source_message_id == message_id, VectorOutbox.operation == "delete_message",
+        ).execution_options(populate_existing=True))
 
     async def list_entity_names(self, tenant_id: str, user_id: str) -> list[str]:
         stmt = select(Entity.canonical_name).where(

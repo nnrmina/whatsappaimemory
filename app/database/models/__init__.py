@@ -1,3 +1,4 @@
+from app.database.models.historical_import import HistoricalBatch, HistoricalItem
 from app.database.models.memory import (
     ActionItemRecord,
     DecisionRecord,
@@ -16,6 +17,8 @@ __all__ = [
     "ActionItemRecord",
     "DecisionRecord",
     "Entity",
+    "HistoricalBatch",
+    "HistoricalItem",
     "FactRecord",
     "MemoryAuditLog",
     "MemoryRelationship",

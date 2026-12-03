@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.schemas.historical_import import HistoryAccount
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -23,6 +25,8 @@ class Settings(BaseSettings):
     embedding_dim: int = Field(1024, gt=0)
 
     redis_url: str = "redis://localhost:6379/0"
+    webhook_recovery_interval_seconds: int = Field(15, ge=1)
+    vector_recovery_interval_seconds: int = Field(30, ge=1)
 
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen3:14b"
@@ -59,6 +63,7 @@ class Settings(BaseSettings):
     whatsapp_app_secret: str = ""
     whatsapp_tenant_id: str = "whatsapp"
     whatsapp_reply_on_ingest: bool = True
+    whatsapp_outbound_enabled: bool = True
     whatsapp_max_reply_chars: int = Field(3800, ge=200, le=4096)
     whatsapp_timeout_seconds: float = Field(30.0, gt=0)
     whatsapp_max_retries: int = Field(2, ge=0, le=5)
@@ -73,6 +78,17 @@ class Settings(BaseSettings):
     evolution_require_allowed_chats: bool = True
     evolution_timeout_seconds: float = Field(30.0, gt=0)
     evolution_max_retries: int = Field(2, ge=0, le=5)
+    evolution_history_account: HistoryAccount | None = None
+
+    dashboard_access_token: str = ""
+    dashboard_tenant_id: str = ""
+    dashboard_user_id: str = ""
+    summary_max_messages: int = Field(0, ge=0, le=5000)
+    summary_think: bool = True
+    summary_chunk_messages: int = Field(40, ge=5, le=200)
+    summary_chunk_chars: int = Field(6000, ge=1000, le=30000)
+    summary_timezone: str = "Asia/Baku"
+    summary_job_ttl_seconds: int = Field(3600, ge=60, le=86400)
 
     api_key: str = ""
     secret_key: str = ""

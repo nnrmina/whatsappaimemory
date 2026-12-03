@@ -1,92 +1,23 @@
-"""Integration tests against real local PostgreSQL, Qdrant, and Ollama bge-m3."""
+"""Isolated SQL → BGE-M3 → Qdrant → SQL/Qdrant lifecycle checks."""
 import math
-import uuid
-from datetime import date, datetime, timezone
+from time import perf_counter
 
-import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select
 
-from app.core.config import Settings
 from app.core.exceptions import MemoryNotFoundError, VectorStoreError
-from app.database.postgres import get_engine, get_sessionmaker
-from app.database.qdrant import get_qdrant
+from app.database.models.memory import Entity, FactRecord, VectorOutbox
 from app.database.repositories.qdrant_repository import QdrantMemoryRepository
-from app.schemas.analysis import (
-    ActionItemExtraction,
-    AnalysisResult,
-    AnalysisTimings,
-    EvidenceItem,
-    FactExtraction,
-)
-from app.schemas.memory import MemoryIngestionRequest, SemanticSearchRequest
+from app.schemas.memory import SemanticSearchRequest
 from app.services.embedding_service import EmbeddingService
 from app.services.memory_ingestion_service import MemoryIngestionService
 from app.services.memory_retrieval_service import MemoryRetrievalService
+from tests.integration.e2e_support import diagnostic, memory_lab, message
 
 
-def _infra_ready() -> bool:
-    try:
-        r_qd = httpx.get("http://localhost:6333/collections", timeout=2.0)
-        r_ol = httpx.get("http://localhost:11434/api/tags", timeout=2.0)
-        if r_qd.status_code != 200 or r_ol.status_code != 200:
-            return False
-        models = {m.get("name", "") for m in r_ol.json().get("models", [])}
-        return "bge-m3:latest" in models
-    except Exception:
-        return False
-
-
-pytestmark = pytest.mark.skipif(not _infra_ready(), reason="Local Qdrant or Ollama bge-m3 not available")
-
-
-def _analysis(
-    msg_id: str,
-    summary: str,
-    lang: str,
-    *,
-    people: list[str] | None = None,
-    orgs: list[str] | None = None,
-    facts: list[tuple[str, str]] | None = None,
-    decisions: list[tuple[str, str]] | None = None,
-    actions: list[tuple[str, str | None, str | None, str]] | None = None,
-) -> AnalysisResult:
-    return AnalysisResult(
-        source_message_id=msg_id,
-        sent_at=date(2026, 11, 17),
-        model="qwen3:14b",
-        think=True,
-        summary=summary,
-        language=lang,
-        people=people or [],
-        organizations=orgs or [],
-        facts=[
-            FactExtraction(text=t, confirmation_status="stated", evidence=ev, source_message_id=msg_id)
-            for t, ev in (facts or [])
-        ],
-        decisions=[
-            EvidenceItem(text=t, evidence=ev, source_message_id=msg_id) for t, ev in (decisions or [])
-        ],
-        action_items=[
-            ActionItemExtraction(
-                task=task, assignee=ass, due_iso=due, evidence=ev, source_message_id=msg_id
-            )
-            for task, ass, due, ev in (actions or [])
-        ],
-        timings=AnalysisTimings(llm_seconds=1.0, total_seconds=1.0, attempts=1),
-    )
-
-
-async def _cleanup(tenant_id: str) -> None:
-    async with get_sessionmaker()() as s:
-        await s.execute(text("DELETE FROM memory_audit_logs WHERE tenant_id = :t"), {"t": tenant_id})
-        await s.execute(text("DELETE FROM source_messages WHERE tenant_id = :t"), {"t": tenant_id})
-        await s.execute(text("DELETE FROM entities WHERE tenant_id = :t"), {"t": tenant_id})
-        await s.commit()
-
-
-async def test_bge_m3_multilingual_dimensions():
-    embed = EmbeddingService()
+async def test_bge_m3_multilingual_dimensions(memory_lab):
+    start = perf_counter()
+    embed = EmbeddingService(settings=memory_lab.settings)
     vecs = await embed.embed_many([
         "Nərgiz müqavilə və qiymət təklifi haqqında danışdı.",
         "We agreed on the project budget and delivery date.",
@@ -94,155 +25,155 @@ async def test_bge_m3_multilingual_dimensions():
         "Salam Elçin, tomorrow client call var.",
     ])
     assert len(vecs) == 4
-    for v in vecs:
-        assert len(v) == 1024
-        assert all(math.isfinite(x) for x in v)
-        assert math.isclose(sum(x * x for x in v), 1.0, rel_tol=1e-4)
+    for vector in vecs:
+        assert len(vector) == 1024 and all(math.isfinite(value) for value in vector)
+        assert math.isclose(sum(value * value for value in vector), 1.0, rel_tol=1e-4)
+    diagnostic("embedding", model=embed.model_name, vectors=len(vecs), dimensions=1024,
+               seconds=round(perf_counter() - start, 3))
 
 
-async def test_ingestion_temporal_isolation_outbox_and_delete():
-    # Reset cached asyncpg/qdrant singletons bound to any previous test event loop
-    get_engine.cache_clear()
-    get_sessionmaker.cache_clear()
-    get_qdrant.cache_clear()
+async def test_ingestion_temporal_isolation_outbox_and_delete(memory_lab):
+    lab = memory_lab
+    session, tenant, user = lab.session, lab.tenant, lab.user
+    options = {"settings": lab.settings, "qdrant_repo": lab.qdrant}
+    ing = MemoryIngestionService(session, **options)
+    ret = MemoryRetrievalService(session, **options)
 
-    tenant_a = f"t_a_{uuid.uuid4().hex[:8]}"
-    tenant_b = f"t_b_{uuid.uuid4().hex[:8]}"
-    user_1 = "u_1"
+    async def ingest(request):
+        start = perf_counter()
+        result = await ing.ingest(tenant, user, request)
+        stored = await ret.get_by_message_id(tenant, user, result.source_message_id)
+        assert stored.original_text == request.text
+        facts = (await session.execute(select(FactRecord, Entity.canonical_name).outerjoin(
+            Entity, (Entity.id == FactRecord.subject_entity_id) & (Entity.tenant_id == tenant)
+                    & (Entity.user_id == user),
+        ).where(FactRecord.tenant_id == tenant, FactRecord.user_id == user,
+                FactRecord.source_message_id == result.source_message_id))).all()
+        assert len(facts) == result.facts_stored
+        diagnostic("ingestion", source_message_id=result.source_message_id,
+                   persisted=stored.processing_status, vectors_synced=result.outbox_synced,
+                   facts_superseded=result.facts_superseded,
+                   facts=[{"text": row.value, "subject": subject, "predicate": row.predicate,
+                           "confirmation_status": row.confirmation_status} for row, subject in facts],
+                   seconds=round(perf_counter() - start, 3))
+        return result
 
-    try:
-        async with get_sessionmaker()() as session:
-            ing = MemoryIngestionService(session)
-            ret = MemoryRetrievalService(session)
+    proposal = message("proposal", "Atlas project budget is 15,000 AZN, pending approval.", 17,
+                       project="Atlas", source="Atlas project budget is 15,000 AZN, pending approval. Delta Group ilə görüş.")
+    proposal.analysis.people = ["Delta Group"]
+    first = await ingest(proposal)
+    assert first.status == "completed" and first.outbox_synced == first.outbox_total >= 3
+    duplicate = await ing.ingest(tenant, user, proposal)
+    assert duplicate.deduplicated and duplicate.source_message_id == first.source_message_id
+    assert duplicate.outbox_total == 0
+    assert (await ret.get_by_entity(tenant, user, "Delta Group"))["types"] == ["organization"]
 
-            # 1. Ingest message with misclassified "Delta Group" in people + unconfirmed Nov 17 budget
-            req1 = MemoryIngestionRequest(
-                external_message_id="wamid_1",
-                conversation_id="conv_proj",
-                sender="Nərgiz",
-                message_type="text",
-                text="Project budget is 15,000 AZN, pending approval. Delta Group ilə görüş.",
-                message_timestamp=datetime(2026, 11, 17, 10, 0, tzinfo=timezone.utc),
-                language="az",
-                analysis=_analysis(
-                    "wamid_1",
-                    "Layihə büdcəsi 15,000 AZN-dir, təsdiq gözləyir.",
-                    "az",
-                    people=["Nərgiz", "Delta Group"],  # Delta Group must become organization
-                    facts=[("Project budget is 15,000 AZN, pending approval.", "Project budget is 15,000 AZN, pending approval.")],
-                    actions=[("Qiymət təklifini göndər", "Nərgiz", "2026-11-20", "Delta Group ilə görüş.")],
-                ),
-            )
-            res1 = await ing.ingest(tenant_a, user_1, req1)
-            assert res1.status == "completed"
-            assert res1.outbox_synced == res1.outbox_total >= 3
+    previous = await ingest(message("confirmed", "Atlas layihəsinin büdcəsi 16,000 AZN-dir.", 18,
+                                    project="Atlas", language="az"))
+    latest = await ingest(message("update", "Проект Atlas: утверждённый бюджет 18,000 AZN.", 19,
+                                  project="Atlas", language="ru"))
+    assert latest.facts_superseded == 1
+    # Different projects and unidentified projects do not inherit the Atlas chain,
+    # including unidentified budgets written by different contacts/conversations.
+    other = await ingest(message("other", "Orion project budget is 22,000 AZN.", 20, project="Orion",
+                                 conversation="orion-chat", sender="Orion fixture sender"))
+    unnamed_a = await ingest(message("generic-a", "Project budget is 33,000 AZN.", 20, project="project"))
+    unnamed_b = await ingest(message("generic-b", "Project budget is 55,000 AZN.", 21, project="project",
+                                     conversation="orion-chat", sender="Orion fixture sender"))
+    late_proposal = await ingest(message("late-proposal", "Atlas project budget is 19,000 AZN, not confirmed.", 22,
+                                         project="Atlas"))
+    assert all(row.facts_superseded == 0 for row in (other, unnamed_a, unnamed_b, late_proposal))
 
-            # Duplicate external_message_id must be idempotent
-            dup = await ing.ingest(tenant_a, user_1, req1)
-            assert dup.deduplicated is True and dup.source_message_id == res1.source_message_id
+    history = await ret.get_facts_history(tenant, user, subject="Atlas")
+    assert {row.source_message_id for row in history} == {
+        first.source_message_id, previous.source_message_id, latest.source_message_id, late_proposal.source_message_id,
+    }
+    initial, before, current, pending = history
+    assert initial.confirmation_status == pending.confirmation_status == "unconfirmed"
+    assert initial.superseded_by_id is None and pending.superseded_by_id is None
+    assert not before.is_current and before.superseded_by_id == current.id and before.valid_to == current.valid_from
+    assert current.is_current and current.confirmation_status == "stated"
+    assert [row.source_message_id for row in history if row.is_current and row.confirmation_status == "stated"] == [
+        latest.source_message_id
+    ]
+    diagnostic("temporal_history", sources=[row.model_dump() for row in history])
+    rows = (await session.scalars(select(FactRecord).where(
+        FactRecord.tenant_id == tenant, FactRecord.user_id == user,
+        FactRecord.source_message_id.in_([other.source_message_id, unnamed_a.source_message_id, unnamed_b.source_message_id]),
+    ))).all()
+    subjects = {row.source_message_id: row.subject_entity_id for row in rows}
+    assert subjects[unnamed_a.source_message_id] is None and subjects[unnamed_b.source_message_id] is None
+    assert subjects[other.source_message_id] is not None
+    assert all(row.is_current and row.superseded_by_id is None for row in rows)
 
-            # Entity type guard check
-            ent_res = await ret.get_by_entity(tenant_a, user_1, "Delta Group")
-            assert ent_res["found"] is True and ent_res["types"] == ["organization"]
+    hits = await ret.search_semantic(tenant, user, SemanticSearchRequest(
+        query="Atlas layihəsinin büdcəsi nə qədərdir?", conversation_id="atlas-chat", limit=15,
+    ))
+    assert hits.hits and any(hit.source_message_id == str(latest.source_message_id) for hit in hits.hits)
+    assert all(hit.conversation_id == "atlas-chat" for hit in hits.hits)
+    diagnostic("semantic_retrieval", evidence=[hit.model_dump() for hit in hits.hits])
+    for outside_tenant, outside_user in ((lab.other_tenant, user), (tenant, "unrelated_user")):
+        assert (await ret.search_semantic(outside_tenant, outside_user, SemanticSearchRequest(query="Atlas"))).hits == []
+        with pytest.raises(MemoryNotFoundError):
+            await ret.get_by_message_id(outside_tenant, outside_user, first.source_message_id)
+        with pytest.raises(MemoryNotFoundError):
+            await ret.delete_message_memory(outside_tenant, outside_user, first.source_message_id)
 
-            # 2. Temporal update: Nov 18 stated -> Nov 19 stated (supersedes Nov 18, preserves both)
-            req2 = MemoryIngestionRequest(
-                external_message_id="wamid_2",
-                conversation_id="conv_proj",
-                sender="Nərgiz",
-                message_type="text",
-                text="Project budget is 16,000 AZN.",
-                message_timestamp=datetime(2026, 11, 18, 10, 0, tzinfo=timezone.utc),
-                language="en",
-                analysis=_analysis(
-                    "wamid_2", "Project budget is 16,000 AZN.", "en",
-                    facts=[("Project budget is 16,000 AZN.", "Project budget is 16,000 AZN.")],
-                ),
-            )
-            await ing.ingest(tenant_a, user_1, req2)
+    class FailingQdrant(QdrantMemoryRepository):
+        async def upsert_points(self, points):
+            raise VectorStoreError("simulated_outage")
 
-            req3 = MemoryIngestionRequest(
-                external_message_id="wamid_3",
-                conversation_id="conv_proj",
-                sender="Nərgiz",
-                message_type="text",
-                text="Project budget is now 18,000 AZN and approved.",
-                message_timestamp=datetime(2026, 11, 19, 10, 0, tzinfo=timezone.utc),
-                language="en",
-                analysis=_analysis(
-                    "wamid_3", "Project budget is now 18,000 AZN and approved.", "en",
-                    facts=[("Project budget is now 18,000 AZN and approved.", "Project budget is now 18,000 AZN and approved.")],
-                ),
-            )
-            res3 = await ing.ingest(tenant_a, user_1, req3)
-            assert res3.facts_superseded >= 1
+    failing = MemoryIngestionService(session, settings=lab.settings,
+                                    qdrant_repo=FailingQdrant(client=lab.client, settings=lab.settings))
+    req = message("retry", "Договор подписан вчера в Москве.", 22, language="ru", with_fact=False)
+    failed = await failing.ingest(tenant, user, req)
+    assert failed.status == "partial_qdrant_pending" and failed.outbox_pending > 0
+    condition = lab.points(source_message_id=str(failed.source_message_id))
+    collection = lab.settings.qdrant_collection
+    assert (await lab.client.count(collection, count_filter=condition, exact=True)).count == 0
+    retry = await ing.retry_pending_outbox(tenant, user)
+    assert retry.synced == failed.outbox_pending and retry.failed == 0
+    assert (await ret.get_by_message_id(tenant, user, failed.source_message_id)).processing_status == "completed"
+    old_points, _ = await lab.client.scroll(collection, scroll_filter=condition)
+    assert len(old_points) == retry.synced
+    updated = await ing.ingest(tenant, user, req.model_copy(update={"reprocess": True}))
+    current_points, _ = await lab.client.scroll(collection, scroll_filter=condition)
+    assert updated.source_message_id == failed.source_message_id
+    assert len(current_points) == len(old_points) and not {p.id for p in current_points} & {p.id for p in old_points}
+    diagnostic("outbox_recovery", source_message_id=failed.source_message_id, retry=retry.model_dump(),
+               replaced_points=len(current_points))
 
-            all_facts = await ret.get_facts_history(tenant_a, user_1, subject="project", current_only=False)
-            assert len(all_facts) == 3
-            curr_facts = await ret.get_facts_history(tenant_a, user_1, subject="project", current_only=True)
-            assert any("18,000" in f.value for f in curr_facts)
-            assert any(f.is_current is False and f.superseded_by_id is not None for f in all_facts)
+    deleted = await ret.delete_message_memory(tenant, user, first.source_message_id)
+    assert deleted.deleted_postgres and not deleted.qdrant_delete_pending and deleted.deleted_qdrant_points > 0
+    with pytest.raises(MemoryNotFoundError):
+        await ret.get_by_message_id(tenant, user, first.source_message_id)
+    assert (await lab.client.count(collection, count_filter=lab.points(source_message_id=str(first.source_message_id)),
+                                   exact=True)).count == 0
+    assert not (await session.scalars(select(VectorOutbox).where(
+        VectorOutbox.tenant_id == tenant, VectorOutbox.user_id == user, VectorOutbox.status != "synced",
+    ))).all()
+    diagnostic("deleted", result=deleted.model_dump())
 
-            # 3. Multilingual semantic search (AZ query finding EN/AZ records)
-            hits = await ret.search_semantic(
-                tenant_a, user_1, SemanticSearchRequest(query="layihə büdcəsi nə qədərdir?", limit=5)
-            )
-            assert len(hits.hits) >= 1
 
-            # 4. Cross-tenant isolation (Tenant B sees nothing & cannot delete Tenant A)
-            hits_b = await ret.search_semantic(
-                tenant_b, user_1, SemanticSearchRequest(query="layihə büdcəsi", limit=5)
-            )
-            assert hits_b.hits == []
-            with pytest.raises(MemoryNotFoundError):
-                await ret.get_by_message_id(tenant_b, user_1, res1.source_message_id)
-            with pytest.raises(MemoryNotFoundError):
-                await ret.delete_message_memory(tenant_b, user_1, res1.source_message_id)
-
-            # 5. Simulated Qdrant failure -> partial_qdrant_pending -> outbox retry recovery
-            class FailingQdrant(QdrantMemoryRepository):
-                async def upsert_points(self, points):
-                    raise VectorStoreError("simulated_outage")
-
-            ing_fail = MemoryIngestionService(session, qdrant_repo=FailingQdrant())
-            req4 = MemoryIngestionRequest(
-                external_message_id="wamid_4",
-                conversation_id="conv_proj",
-                sender="Rəşad",
-                message_type="text",
-                text="Договор подписан вчера в Москве.",
-                message_timestamp=datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc),
-                language="ru",
-                analysis=_analysis("wamid_4", "Договор подписан в Москве.", "ru"),
-            )
-            res4 = await ing_fail.ingest(tenant_a, user_1, req4)
-            assert res4.status == "partial_qdrant_pending" and res4.outbox_pending > 0
-
-            retry_res = await ing.retry_pending_outbox(tenant_a, user_1)
-            assert retry_res.synced == res4.outbox_pending and retry_res.failed == 0
-            msg4 = await ret.get_by_message_id(tenant_a, user_1, res4.source_message_id)
-            assert msg4.processing_status == "completed"
-
-            # 6. Reprocessing without duplicates + full deletion (PG + Qdrant)
-            req4_re = req4.model_copy(update={"reprocess": True})
-            res4_re = await ing.ingest(tenant_a, user_1, req4_re)
-            assert res4_re.source_message_id == res4.source_message_id
-
-            del_res = await ret.delete_message_memory(tenant_a, user_1, res1.source_message_id)
-            assert del_res.deleted_postgres is True
-            with pytest.raises(MemoryNotFoundError):
-                await ret.get_by_message_id(tenant_a, user_1, res1.source_message_id)
-    finally:
-        q = QdrantMemoryRepository()
-        # Clean up Qdrant points for test tenants
-        from qdrant_client.models import FieldCondition, Filter, MatchValue
-        for t in (tenant_a, tenant_b):
-            await get_qdrant().delete(
-                collection_name=Settings(
-                    postgres_db="d", postgres_user="u", postgres_password="p", _env_file=None
-                ).qdrant_collection,
-                points_selector=Filter(must=[FieldCondition(key="tenant_id", match=MatchValue(value=t))]),
-                wait=True,
-            )
-        await _cleanup(tenant_a)
-        await _cleanup(tenant_b)
+async def test_real_analysis_reaches_scoped_memory(memory_lab):
+    lab = memory_lab
+    start = perf_counter()
+    example = "The approved budget for the Atlas project is 42,000 AZN."
+    request = message("real-analysis", example, 23).model_copy(update={"analysis": None, "think": False})
+    ingestion = MemoryIngestionService(lab.session, qdrant_repo=lab.qdrant, settings=lab.settings)
+    outcome = await ingestion.ingest(lab.tenant, lab.user, request)
+    rows = (await lab.session.execute(select(FactRecord, Entity.canonical_name).join(
+        Entity, (Entity.id == FactRecord.subject_entity_id) & (Entity.tenant_id == lab.tenant)
+                & (Entity.user_id == lab.user),
+    ).where(FactRecord.tenant_id == lab.tenant, FactRecord.user_id == lab.user,
+            FactRecord.source_message_id == outcome.source_message_id))).all()
+    assert outcome.status == "completed" and outcome.outbox_synced == outcome.outbox_total >= 3
+    assert any("atlas" in name.casefold() and row.predicate == "budget" and "42000" in
+               "".join(c for c in row.value if c.isdigit()) and row.confirmation_status == "stated"
+               for row, name in rows)
+    assert all(row.evidence.rstrip(".").casefold() in example.casefold() for row, _ in rows)
+    diagnostic("real_analysis", model=lab.settings.ollama_model, source_message_id=outcome.source_message_id,
+               persisted=outcome.status, vectors_synced=outcome.outbox_synced,
+               facts=[{"text": row.value, "subject": name, "predicate": row.predicate,
+                       "confirmation_status": row.confirmation_status} for row, name in rows],
+               seconds=round(perf_counter() - start, 3))

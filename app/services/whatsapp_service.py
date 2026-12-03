@@ -203,6 +203,8 @@ class WhatsAppCloudClient:
         reply_to_message_id: str | None = None,
     ) -> dict:
         """Send a reply within the 24-hour customer service window with bounded retries."""
+        if not self._s.whatsapp_outbound_enabled:
+            raise WhatsAppSendError("whatsapp_outbound_disabled")
         self._ensure_configured()
         url = f"{self._base}/{self._s.whatsapp_phone_number_id}/messages"
         body: dict = {
@@ -227,7 +229,9 @@ class WhatsAppCloudClient:
                     async with httpx.AsyncClient(timeout=self._s.whatsapp_timeout_seconds) as client:
                         resp = await client.post(url, json=body, headers=self._headers())
 
-                if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_attempts:
+                # A rate-limit response is a known rejection. A timeout or 5xx
+                # can follow acceptance, so retrying it may duplicate a reply.
+                if resp.status_code == 429 and attempt < max_attempts:
                     await asyncio.sleep(0.5 * attempt)
                     continue
                 resp.raise_for_status()
@@ -235,7 +239,6 @@ class WhatsAppCloudClient:
             except httpx.HTTPError as exc:
                 last_exc = exc
                 logger.warning("WhatsApp send attempt %d/%d failed (%s)", attempt, max_attempts, type(exc).__name__)
-                if attempt < max_attempts:
-                    await asyncio.sleep(0.5 * attempt)
+                break
 
         raise WhatsAppSendError(f"send_failed: {type(last_exc).__name__ if last_exc else 'unknown'}")
